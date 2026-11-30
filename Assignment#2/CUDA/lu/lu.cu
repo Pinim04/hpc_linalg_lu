@@ -9,10 +9,6 @@
 
 #include <polybench.h>
 
-extern "C" {
-    #include "utils.h"
-}
-
 /* Include benchmark-specific header. */
 /* Default data type is double, default size is 1024. */
 #include "lu.h"

@@ -22,8 +22,7 @@ LDFLAGS   := -lm -lcudart $(EXT_LDFLAGS)
 NVCFLAGS  := $(CXXFLAGS) $(NVOPT)
 NVLDFLAGS := $(LDFLAGS) -lgomp
 
-SRCS := utils.c
-OBJS := $(SRCS:%=$(BUILD_DIR)/%.o) $(BUILD_DIR)/polybench.c.o $(EXERCISE:%=$(BUILD_DIR)/%.o)
+OBJS := $(BUILD_DIR)/polybench.c.o $(EXERCISE:%=$(BUILD_DIR)/%.o)
 EXE  := $(EXERCISE:.cu=.exe)
 
 $(EXE): $(OBJS)

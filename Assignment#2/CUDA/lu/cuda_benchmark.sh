@@ -65,11 +65,34 @@ generate_baseline_dump() {
     rm -f "$BASELINE_REF"
 }
 
+check_nvcc_for_env() {
+    local nvcc_bin="" ver_line=""
+    if [ -x "$CUDA_BIN_DIR/nvcc" ]; then
+        nvcc_bin="$CUDA_BIN_DIR/nvcc"
+    elif command -v nvcc &> /dev/null; then
+        nvcc_bin="$(command -v nvcc)"
+    else
+        echo "[WARNING] nvcc not found in '$CUDA_BIN_DIR' or PATH." >&2
+        echo "nvcc version: [ERROR] not found in '$CUDA_BIN_DIR' or PATH"
+        return 0
+    fi
+
+    ver_line=$("$nvcc_bin" --version 2>/dev/null | tail -n 1 || true)
+    if [ -z "$ver_line" ]; then
+        echo "[WARNING] Failed to read version from '$nvcc_bin --version'." >&2
+        echo "nvcc version: [ERROR] failed to read version from '$nvcc_bin'"
+        return 0
+    fi
+
+    echo "nvcc path: $nvcc_bin"
+    echo "nvcc version: $ver_line"
+}
+
 echo "Saving environment..."
 {
     echo "=== System & Board Info ==="
     uname -a
-    "$CUDA_BIN_DIR/nvcc" --version | tail -n 1
+    check_nvcc_for_env
     g++ --version | head -n 1
 
     echo "=== CPU & GPU State ==="
