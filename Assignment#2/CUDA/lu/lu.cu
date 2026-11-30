@@ -22,7 +22,7 @@ extern "C" {
 #endif
 
 #ifndef BY
-#define BY 4
+#define BY 1
 #endif
 
 /* Array initialization. */
@@ -82,7 +82,7 @@ __global__ void __launch_bounds__(256, 8) lu_div_row(DATA_TYPE *A, int k, int n)
 
 }
 
-__global__ void __launch_bounds__(256, 8) lu_trailing(DATA_TYPE *A, int k, int n){
+__global__ void __launch_bounds__(64, 32) lu_trailing(DATA_TYPE *A, int k, int n){
     
     int i = blockIdx.y * blockDim.y + threadIdx.y + (k + 1); // row index
     int j = blockIdx.x * blockDim.x + threadIdx.x + (k + 1); // column index
