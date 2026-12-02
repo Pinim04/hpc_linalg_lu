@@ -65,7 +65,6 @@ static void print_array(int n, DATA_TYPE POLYBENCH_2D(A, N, N, n, n)){
         }                                                                                                \
     } while (0)
 
-// launch bounds specifies the maximum number of threads per block and the minimum number of blocks per multiprocessor, prevents occupancy dropping in any case (can be omitted in this case because #registers used is <=13)
 __global__ void lu_div_row(DATA_TYPE * __restrict__ A, const DATA_TYPE * __restrict__ pivot_ptr, int k, int n) {
 
     int j = blockIdx.x * blockDim.x + threadIdx.x + (k + 1);
