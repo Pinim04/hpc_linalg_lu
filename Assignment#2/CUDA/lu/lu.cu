@@ -66,29 +66,30 @@ static void print_array(int n, DATA_TYPE POLYBENCH_2D(A, N, N, n, n)){
     } while (0)
 
 // launch bounds specifies the maximum number of threads per block and the minimum number of blocks per multiprocessor, prevents occupancy dropping in any case (can be omitted in this case because #registers used is <=13)
-__global__ void lu_div_row(DATA_TYPE *A, int k, int n){
+__global__ void lu_div_row(DATA_TYPE * __restrict__ A, const DATA_TYPE * __restrict__ pivot_ptr, int k, int n) {
+
+    int j = blockIdx.x * blockDim.x + threadIdx.x + (k + 1);
+    
+    if (j < n) {
+        
+        A[k * n + j] = A[k * n + j] / (*pivot_ptr);
+        
+    }
+    
+}
+
+__global__ void lu_trailing(DATA_TYPE * __restrict__ A, const DATA_TYPE * __restrict__ col_k, const DATA_TYPE * __restrict__ row_k, int k, int n) {
+
+    int i = blockIdx.y * blockDim.y + threadIdx.y + (k + 1);
     
     int j = blockIdx.x * blockDim.x + threadIdx.x + (k + 1);
 
-    if(j < n){
-
-        A[k * n + j] = A[k * n + j] / A[k * n + k];
-    
+    if (i < n && j < n) {
+        
+        A[i * n + j] = A[i * n + j] - col_k[i * n] * row_k[j];
+        
     }
-
-}
-
-__global__ void lu_trailing(DATA_TYPE *A, int k, int n){
     
-    int i = blockIdx.y * blockDim.y + threadIdx.y + (k + 1); // row index
-    int j = blockIdx.x * blockDim.x + threadIdx.x + (k + 1); // column index
-
-    if(i < n && j < n){
-
-        A[i * n + j] = A[i * n + j] - A[i * n + k] * A[k * n + j];
-    
-    }
-
 }
 
 /* Main computational kernel. The whole function will be timed, including the call and return. */
@@ -104,10 +105,10 @@ static void kernel_lu(int n, DATA_TYPE *h_A, DATA_TYPE *d_A, size_t nbytes){
         int rem = n - (k + 1);
 
         int grid1D = (rem + block1D - 1) / block1D;
-        lu_div_row<<<grid1D, block1D>>>(d_A, k, n);
+        lu_div_row<<<grid1D, block1D>>>(d_A, &d_A[k * n + k], k, n);
 
         dim3 grid2D((rem + block2D.x - 1) / block2D.x, (rem + block2D.y - 1) / block2D.y);
-        lu_trailing<<<grid2D, block2D>>>(d_A, k, n);
+        lu_trailing<<<grid2D, block2D>>>(d_A, &d_A[k], &d_A[k * n], k, n);
 
     }
 
