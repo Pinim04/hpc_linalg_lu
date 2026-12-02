@@ -158,7 +158,7 @@ for DS in "${DATASETS[@]}"; do
     make EXT_CXXFLAGS="${DS_FLAG} -DPOLYBENCH_TIME" clean all > "results/cuda/ptxas/${DS}.txt" 2>&1
 
     # Optional nvprof trace + SM metrics
-    if [ -n "$NVPROF_CMD" ] && { [ "$DS" == "STANDARD" ] || [ "${RUN_NVPROF:-0}" == "1" ]; }; then
+    if [ -n "$NVPROF_CMD" ]; then
         echo "Running nvprof summary, GPU trace, and SM metrics on $DS..."
         sudo "$NVPROF_CMD" --unified-memory-profiling off "$EXE" \
             > "results/cuda/nvprof/${DS}_summary.txt" 2>&1 || true

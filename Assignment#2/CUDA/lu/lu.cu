@@ -66,7 +66,7 @@ static void print_array(int n, DATA_TYPE POLYBENCH_2D(A, N, N, n, n)){
     } while (0)
 
 // launch bounds specifies the maximum number of threads per block and the minimum number of blocks per multiprocessor, prevents occupancy dropping in any case (can be omitted in this case because #registers used is <=13)
-__global__ void __launch_bounds__(256, 8) lu_div_row(DATA_TYPE *A, int k, int n){
+__global__ void lu_div_row(DATA_TYPE *A, int k, int n){
     
     int j = blockIdx.x * blockDim.x + threadIdx.x + (k + 1);
 
@@ -78,7 +78,7 @@ __global__ void __launch_bounds__(256, 8) lu_div_row(DATA_TYPE *A, int k, int n)
 
 }
 
-__global__ void __launch_bounds__(64, 32) lu_trailing(DATA_TYPE *A, int k, int n){
+__global__ void lu_trailing(DATA_TYPE *A, int k, int n){
     
     int i = blockIdx.y * blockDim.y + threadIdx.y + (k + 1); // row index
     int j = blockIdx.x * blockDim.x + threadIdx.x + (k + 1); // column index
@@ -95,9 +95,6 @@ __global__ void __launch_bounds__(64, 32) lu_trailing(DATA_TYPE *A, int k, int n
 static void kernel_lu(int n, DATA_TYPE *h_A, DATA_TYPE *d_A, size_t nbytes){
 
     CUDA_CHECK(cudaMemcpy(d_A, h_A, nbytes, cudaMemcpyHostToDevice));
-
-    CUDA_CHECK(cudaFuncSetCacheConfig(lu_div_row, cudaFuncCachePreferL1));
-    CUDA_CHECK(cudaFuncSetCacheConfig(lu_trailing, cudaFuncCachePreferL1));
 
     int block1D = 256;
     dim3 block2D(BX, BY); // put all 32 threads of a warp in the x dimension to promote coalescing
