@@ -8,8 +8,13 @@ BASELINE_DUMP="./baseline_dump.txt"
 CUDA_DUMP="./cuda_dump.txt"
 CUDA_BIN_DIR="${CUDA_HOME:-/usr/local/cuda}/bin"
 UTIL_DIR="${UTIL_DIR:-../../../utilities}"
-REPS=${1:-10}
-shift || true
+
+REPS=10
+
+if [[ "${1:-}" =~ ^[0-9]+$ ]]; then
+    REPS="$1"
+    shift
+fi
 
 if [ "$#" -eq 0 ]; then
     DATASETS=("MINI" "SMALL" "STANDARD" "LARGE" "EXTRALARGE")
