@@ -13,7 +13,10 @@ NVCC := $(CUDA_HOME)/bin/nvcc
 CXX  := g++
 
 OPT   := -O2 -g
-NVOPT := -arch=sm_53 -Xcompiler -fopenmp -lineinfo --ptxas-options=-v
+# GPU architecture: sm_89 = RTX 4070 (laptop, CUDA 13), sm_53 = Jetson Nano (CUDA 10.2).
+# Override with `make ARCH=sm_53`, or export ARCH=sm_53 before ./cuda_benchmark.sh.
+ARCH  ?= sm_89
+NVOPT := -arch=$(ARCH) -Xcompiler -fopenmp -lineinfo --ptxas-options=-v
 
 CFLAGS    := $(OPT) -I. -I$(UTIL_DIR) $(EXT_CFLAGS) $(EXT_CXXFLAGS)
 CXXFLAGS  := $(CFLAGS)
@@ -21,6 +24,11 @@ LDFLAGS   := -lm -lcudart $(EXT_LDFLAGS)
 
 NVCFLAGS  := $(CXXFLAGS) $(NVOPT)
 NVLDFLAGS := $(LDFLAGS) -lgomp
+
+# The library-based LU (lu_lib.cu) needs cuBLAS (trsm, gemm) and cuSOLVER (getrf).
+ifeq ($(EXERCISE),lu_lib.cu)
+NVLDFLAGS += -lcublas -lcusolver
+endif
 
 OBJS := $(BUILD_DIR)/polybench.c.o $(EXERCISE:%=$(BUILD_DIR)/%.o)
 EXE  := $(EXERCISE:.cu=.exe)
