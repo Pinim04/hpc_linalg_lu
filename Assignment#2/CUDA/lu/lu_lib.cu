@@ -141,7 +141,7 @@ static void kernel_lu(int n, DATA_TYPE *h_A, DATA_TYPE *d_A, size_t nbytes,
 
   CUDA_CHECK(cudaMemcpy(d_A, h_A, nbytes, cudaMemcpyHostToDevice));
 
-  /* TODO: factorization (library calls on d_A, column-major view, lda = n). */
+  CUSOLVER_CHECK(cusolverDnSgetrf(solver, n, n, d_A, n, d_work, NULL, d_info));
 
   CUDA_CHECK(cudaMemcpy(h_A, d_A, nbytes, cudaMemcpyDeviceToHost));
 }
@@ -178,7 +178,7 @@ int main(int argc, char **argv) {
   int *d_info;
   CUDA_CHECK(cudaMalloc((void **)&d_info, sizeof(int)));
   float *d_work = nullptr; /* device workspace for getrf */
-  int lwork;
+  int lwork = 0;
 
   /* mem allocation */
   CUDA_CHECK(cudaMallocHost((void **)&h_A, nbytes));
@@ -193,7 +193,7 @@ int main(int argc, char **argv) {
 #endif
 
   CUSOLVER_CHECK(cusolverDnSgetrf_bufferSize(solver, n, n, d_A, n, &lwork));
-  CUDA_CHECK(cudaMalloc((void **)d_work, sizeof(float) * lwork));
+  CUDA_CHECK(cudaMalloc((void **)&d_work, sizeof(float) * lwork));
 
   /* Start timer. */
   polybench_start_instruments;
@@ -204,6 +204,12 @@ int main(int argc, char **argv) {
   /* Stop and print timer. */
   polybench_stop_instruments;
   polybench_print_instruments;
+
+  /* check cusolver out flag */
+  int info;
+  CUDA_CHECK(cudaMemcpy(&info, d_info, sizeof(int), cudaMemcpyDeviceToHost));
+  if (info != 0)
+    printf("cuSOLVER info: %d\n", info);
 
 #ifdef LU_VERIFY
   lu_reference(n, ref);
