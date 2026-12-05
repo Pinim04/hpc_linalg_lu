@@ -36,7 +36,7 @@
  * no pivoting: L = lower triangle INCLUDING the diagonal U = strictly upper
  * triangle, unit diagonal implied
  *
- * Sources for the structure (see Assignment#2/NOTES_summary.md):
+ * Sources for the structure (see also the Assignment #2 section of README.md):
  *   - Reference LAPACK SGETRF, "right-looking Level 3 BLAS version":
  *     https://github.com/Reference-LAPACK/lapack/blob/04bb0de13aaf9eb7b140c9b7d13d30443e9c1f8d/SRC/sgetrf.f
  *   - MAGMA magma_sgetrf_nopiv_gpu (the same loop without pivoting):
