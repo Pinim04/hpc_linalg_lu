@@ -1,11 +1,20 @@
 #!/bin/bash
 set -euo pipefail
 
+# Three implementations (all use lu_verify.h for -DLU_VERIFY):
+#   lu_unblocked.cu  original unblocked kernel (div_row + rank-1 update per pivot)
+#   lu.cu            tiled kernels, tile width TILE_SIZE (compile time: one build per size)
+#   lu_lib.cu        cuSOLVER/cuBLAS blocked loop, block size B (run-time argument)
 EXE="./lu.exe"
+UNB_EXE="./lu_unblocked.exe"
 LIB_EXE="./lu_lib.exe"
-# Block sizes for the cuBLAS/cuSOLVER version (lu_lib.cu); B=0 = one cusolverDnSgetrf call.
-LIB_BS="${LIB_BS:-0 32 64 128 256 512}"
-RUN_LIB="${RUN_LIB:-1}"     # RUN_LIB=0 skips everything about lu_lib
+TILE_SIZES="${TILE_SIZES:-8 16 32}"            # tile widths for lu.cu
+LIB_BS="${LIB_BS:-0 32 64 128 256 512}"        # block sizes for lu_lib.cu; B=0 = one cusolverDnSgetrf call
+RUN_UNBLOCKED="${RUN_UNBLOCKED:-1}"            # 0 skips lu_unblocked.cu
+RUN_TILED="${RUN_TILED:-1}"                    # 0 skips lu.cu
+RUN_LIB="${RUN_LIB:-1}"                        # 0 skips lu_lib.cu
+VERIFY_SMALL="${VERIFY_SMALL:-0}"              # 1 adds LU_VERIFY checks on n = 1 2 3 5 10 37 50
+SMALL_NS="1 2 3 5 10 37 50"
 CUDA_BIN_DIR="${CUDA_HOME:-/usr/local/cuda}/bin"
 if [ -z "${UTIL_DIR:-}" ]; then
     if [ -d ../utilities ]; then UTIL_DIR="../utilities"; else UTIL_DIR="../../../utilities"; fi
@@ -59,6 +68,56 @@ get_gpu_freq() {
     cat /sys/devices/gpu.0/devfreq/57000000.gpu/cur_freq 2>/dev/null \
         || cat /sys/class/devfreq/57000000.gpu/cur_freq 2>/dev/null \
         || echo "n/a"
+}
+
+# Rebuild one implementation: build EXERCISE "EXT_CXXFLAGS" [logfile]
+build() {
+    make -B EXERCISE="$1" EXT_CXXFLAGS="$2" > "${3:-/dev/null}" 2>&1
+}
+
+# Run "$@" once untimed (separate process), then REPS times; writes run,seconds to $CSV.
+# The time is the first stdout line (PolyBench timer); stderr (array dump) is discarded.
+# Each program also runs an untimed warm-up factorization in-process before its timer.
+timed_runs() {
+    local csv="$1"; shift
+    "$@" &> /dev/null
+    echo "run,seconds" > "$csv"
+    for r in $(seq 1 "$REPS"); do
+        echo "${r},$("$@" 2> /dev/null | head -n 1)" >> "$csv"
+    done
+}
+
+# Print the VERIFY line of "$@" (prefixed), record it, count PASS/FAIL.
+VERIFY_LOG="results/cuda/verify.txt"
+VERIFY_PASS=0
+VERIFY_FAIL=0
+verify_run() {
+    local name="$1"; shift
+    local line
+    line=$("$@" 2> /dev/null | grep VERIFY || echo "VERIFY (no output) -> FAIL")
+    echo " [verify] ${name}: ${line}" | tee -a "$VERIFY_LOG"
+    if [[ "$line" == *"-> PASS" ]]; then VERIFY_PASS=$((VERIFY_PASS + 1)); else VERIFY_FAIL=$((VERIFY_FAIL + 1)); fi
+}
+
+# LU_VERIFY checks of every enabled implementation for the given size flags.
+verify_all() {
+    local size_flags="$1"
+    if [ "$RUN_UNBLOCKED" == "1" ]; then
+        build lu_unblocked.cu "${size_flags} -DLU_VERIFY"
+        verify_run "lu_unblocked" "$UNB_EXE"
+    fi
+    if [ "$RUN_TILED" == "1" ]; then
+        for T in $TILE_SIZES; do
+            build lu.cu "${size_flags} -DLU_VERIFY -DTILE_SIZE=${T}"
+            verify_run "lu" "$EXE"
+        done
+    fi
+    if [ "$RUN_LIB" == "1" ]; then
+        build lu_lib.cu "${size_flags} -DLU_VERIFY"
+        for B in $LIB_BS; do
+            verify_run "lu_lib" "$LIB_EXE" "$B"
+        done
+    fi
 }
 
 # Median, mean, min and max of the "seconds" column of a timing CSV.
@@ -126,12 +185,13 @@ echo "Saving environment..."
     echo "=== Per-dataset Conditions ==="
 } > env/environment_conditions_cuda.txt
 
-SUMMARY_CSV="results/cuda/summary.csv"
-echo "dataset,reps,median_s,mean_s,min_s,max_s" > "$SUMMARY_CSV"
-LIB_SUMMARY_CSV="results/cuda/summary_lu_lib.csv"
-if [ "$RUN_LIB" == "1" ]; then
-    echo "dataset,B,reps,median_s,mean_s,min_s,max_s" > "$LIB_SUMMARY_CSV"
-fi
+SUMMARY_CSV="results/cuda/summary.csv"                       # lu.cu (tiled)
+UNB_SUMMARY_CSV="results/cuda/summary_lu_unblocked.csv"      # lu_unblocked.cu
+LIB_SUMMARY_CSV="results/cuda/summary_lu_lib.csv"            # lu_lib.cu
+[ "$RUN_TILED" == "1" ]     && echo "dataset,TILE_SIZE,reps,median_s,mean_s,min_s,max_s" > "$SUMMARY_CSV"
+[ "$RUN_UNBLOCKED" == "1" ] && echo "dataset,reps,median_s,mean_s,min_s,max_s" > "$UNB_SUMMARY_CSV"
+[ "$RUN_LIB" == "1" ]       && echo "dataset,B,reps,median_s,mean_s,min_s,max_s" > "$LIB_SUMMARY_CSV"
+: > "$VERIFY_LOG"
 
 NVPROF_CMD=""
 if command -v nvprof &> /dev/null; then
@@ -146,91 +206,101 @@ echo "      PROFILING CUDA EXECUTION"
 echo "========================================"
 echo ""
 
+if [ "$VERIFY_SMALL" == "1" ]; then
+    echo "LU_VERIFY checks on small sizes (n = ${SMALL_NS})..."
+    for SN in $SMALL_NS; do
+        verify_all "-DLU_N=${SN}"
+    done
+    echo ""
+fi
+
 for DS in "${DATASETS[@]}"; do
     DS_FLAG=$(get_dataset_flags "$DS")
     echo " -> Evaluating $DS dataset..."
 
-    # Correctness check on STANDARD: LU_VERIFY builds replace the PolyBench init (rank 1,
-    # so the factorization breaks down) with a diagonally dominant matrix and compare the
-    # GPU result element-wise with a CPU LU of the same variant.
+    # Correctness on STANDARD: LU_VERIFY builds (diagonally dominant matrix instead of the
+    # rank-1 PolyBench init; LAPACK SGET01 residual + CPU reference, see lu_verify.h).
     if [ "$DS" == "STANDARD" ]; then
-        echo "LU_VERIFY checks (diagonally dominant matrix vs CPU reference)..."
-        make EXT_CXXFLAGS="${DS_FLAG} -DLU_VERIFY" clean all &> /dev/null
-        echo " [verify] lu.cu:       $("$EXE" 2> /dev/null | grep VERIFY || echo 'no VERIFY line')"
-        if [ "$RUN_LIB" == "1" ]; then
-            make -B EXERCISE=lu_lib.cu EXT_CXXFLAGS="${DS_FLAG} -DLU_VERIFY" &> /dev/null
-            for B in $LIB_BS; do
-                echo " [verify] lu_lib:      $("$LIB_EXE" "$B" 2> /dev/null | grep VERIFY || echo "B=$B: no VERIFY line")"
-            done
-        fi
-    fi
-
-    # Build with POLYBENCH_TIME (no dump) and capture --ptxas-options=-v output
-    make EXT_CXXFLAGS="${DS_FLAG} -DPOLYBENCH_TIME" clean all > "results/cuda/ptxas/${DS}.txt" 2>&1
-
-    # Optional nvprof trace + SM metrics
-    if [ -n "$NVPROF_CMD" ]; then
-        echo "Running nvprof summary, GPU trace, and SM metrics on $DS..."
-        sudo "$NVPROF_CMD" --unified-memory-profiling off "$EXE" \
-            > "results/cuda/nvprof/${DS}_summary.txt" 2>&1 || true
-
-        sudo "$NVPROF_CMD" --unified-memory-profiling off --print-gpu-trace "$EXE" \
-            > "results/cuda/nvprof/${DS}_trace.txt" 2>&1 || true
-
-        sudo "$NVPROF_CMD" --unified-memory-profiling off --print-gpu-trace \
-            --metrics "eligible_warps_per_cycle,achieved_occupancy,sm_efficiency,ipc" "$EXE" \
-            > "results/cuda/nvprof/${DS}_metrics.txt" 2>&1 || true
+        echo "LU_VERIFY checks..."
+        verify_all "${DS_FLAG}"
     fi
 
     BG_CPU=$(measure_background_cpu)
 
-    echo "Executing warm-up run..."
-    "$EXE" &> /dev/null
+    # Unblocked baseline
+    if [ "$RUN_UNBLOCKED" == "1" ]; then
+        build lu_unblocked.cu "${DS_FLAG} -DPOLYBENCH_TIME" "results/cuda/ptxas/lu_unblocked_${DS}.txt"
+        UNB_CSV="results/cuda/timings/lu_unblocked_${DS}.csv"
+        timed_runs "$UNB_CSV" "$UNB_EXE"
+        STATS=$(timing_stats "$UNB_CSV")
+        echo "${DS},${REPS},${STATS}" >> "$UNB_SUMMARY_CSV"
+        echo "[COMPLETED] $DS lu_unblocked -> median,mean,min,max = $STATS"
+    fi
 
-    RUN_CSV="results/cuda/timings/${DS}.csv"
-    echo "run,seconds" > "$RUN_CSV"
+    # Tiled version: one build per tile size. nvprof (if available) on the first tile size.
+    if [ "$RUN_TILED" == "1" ]; then
+        FIRST_T=1
+        for T in $TILE_SIZES; do
+            build lu.cu "${DS_FLAG} -DPOLYBENCH_TIME -DTILE_SIZE=${T}" "results/cuda/ptxas/${DS}_T${T}.txt"
 
-    echo "Executing $REPS timed runs..."
-    for r in $(seq 1 "$REPS"); do
-        T_SEC=$("$EXE" 2>&1 | grep -Eo '[0-9]+\.[0-9]+' | tail -n 1)
-        echo "${r},${T_SEC}" >> "$RUN_CSV"
-    done
+            if [ -n "$NVPROF_CMD" ] && [ "$FIRST_T" == "1" ]; then
+                echo "Running nvprof summary, GPU trace, and SM metrics on $DS (TILE_SIZE=$T)..."
+                sudo "$NVPROF_CMD" --unified-memory-profiling off "$EXE" \
+                    > "results/cuda/nvprof/${DS}_summary.txt" 2>&1 || true
 
-    STATS=$(timing_stats "$RUN_CSV")
-    echo "${DS},${REPS},${STATS}" >> "$SUMMARY_CSV"
+                sudo "$NVPROF_CMD" --unified-memory-profiling off --print-gpu-trace "$EXE" \
+                    > "results/cuda/nvprof/${DS}_trace.txt" 2>&1 || true
+
+                sudo "$NVPROF_CMD" --unified-memory-profiling off --print-gpu-trace \
+                    --metrics "eligible_warps_per_cycle,achieved_occupancy,sm_efficiency,ipc" "$EXE" \
+                    > "results/cuda/nvprof/${DS}_metrics.txt" 2>&1 || true
+            fi
+            FIRST_T=0
+
+            RUN_CSV="results/cuda/timings/${DS}_T${T}.csv"
+            timed_runs "$RUN_CSV" "$EXE"
+            STATS=$(timing_stats "$RUN_CSV")
+            echo "${DS},${T},${REPS},${STATS}" >> "$SUMMARY_CSV"
+            echo "[COMPLETED] $DS lu TILE_SIZE=$T -> median,mean,min,max = $STATS"
+        done
+    fi
+
+    # Library version: one build per dataset, B is a run-time argument.
+    if [ "$RUN_LIB" == "1" ]; then
+        build lu_lib.cu "${DS_FLAG} -DPOLYBENCH_TIME" "results/cuda/ptxas/lu_lib_${DS}.txt"
+        for B in $LIB_BS; do
+            LIB_RUN_CSV="results/cuda/timings/lu_lib_${DS}_B${B}.csv"
+            timed_runs "$LIB_RUN_CSV" "$LIB_EXE" "$B"
+            STATS=$(timing_stats "$LIB_RUN_CSV")
+            echo "${DS},${B},${REPS},${STATS}" >> "$LIB_SUMMARY_CSV"
+            echo "[COMPLETED] $DS lu_lib B=$B -> median,mean,min,max = $STATS"
+        done
+    fi
 
     CPU_TEMP=$(( $(cat /sys/class/thermal/thermal_zone1/temp 2>/dev/null || echo 0) / 1000 ))
     GPU_TEMP=$(( $(cat /sys/class/thermal/thermal_zone2/temp 2>/dev/null || echo 0) / 1000 ))
     echo "[CUDA - $DS] | CPU Temp: ${CPU_TEMP}C | GPU Temp: ${GPU_TEMP}C | GPU Freq: $(get_gpu_freq) | Background CPU: ${BG_CPU}% | Users: $(who | wc -l)" >> env/environment_conditions_cuda.txt
-
-    echo "[COMPLETED] $DS -> median,mean,min,max = $STATS"
-
-    # B sweep of the cuBLAS/cuSOLVER version. One build per dataset, B is a run-time argument.
-    # The time is the first stdout line (PolyBench timer); stderr is discarded.
-    if [ "$RUN_LIB" == "1" ]; then
-        make -B EXERCISE=lu_lib.cu EXT_CXXFLAGS="${DS_FLAG} -DPOLYBENCH_TIME" > "results/cuda/ptxas/lu_lib_${DS}.txt" 2>&1
-        for B in $LIB_BS; do
-            "$LIB_EXE" "$B" &> /dev/null    # warm-up
-            LIB_RUN_CSV="results/cuda/timings/lu_lib_${DS}_B${B}.csv"
-            echo "run,seconds" > "$LIB_RUN_CSV"
-            for r in $(seq 1 "$REPS"); do
-                T_SEC=$("$LIB_EXE" "$B" 2> /dev/null | head -n 1)
-                echo "${r},${T_SEC}" >> "$LIB_RUN_CSV"
-            done
-            LIB_STATS=$(timing_stats "$LIB_RUN_CSV")
-            echo "${DS},${B},${REPS},${LIB_STATS}" >> "$LIB_SUMMARY_CSV"
-            echo "[COMPLETED] $DS lu_lib B=$B -> median,mean,min,max = $LIB_STATS"
-        done
-    fi
     echo ""
 done
 
 echo "========================================"
 echo "       CUDA BENCHMARK SUMMARY"
 echo "========================================"
-column -t -s, "$SUMMARY_CSV" || cat "$SUMMARY_CSV"
-if [ "$RUN_LIB" == "1" ]; then
+if [ "$RUN_UNBLOCKED" == "1" ]; then
+    echo "lu_unblocked:"
+    column -t -s, "$UNB_SUMMARY_CSV" || cat "$UNB_SUMMARY_CSV"
     echo ""
-    echo "lu_lib (cuBLAS/cuSOLVER) B sweep:"
+fi
+if [ "$RUN_TILED" == "1" ]; then
+    echo "lu (tiled), TILE_SIZE sweep:"
+    column -t -s, "$SUMMARY_CSV" || cat "$SUMMARY_CSV"
+    echo ""
+fi
+if [ "$RUN_LIB" == "1" ]; then
+    echo "lu_lib (cuBLAS/cuSOLVER), B sweep:"
     column -t -s, "$LIB_SUMMARY_CSV" || cat "$LIB_SUMMARY_CSV"
+    echo ""
+fi
+if [ $((VERIFY_PASS + VERIFY_FAIL)) -gt 0 ]; then
+    echo "LU_VERIFY: ${VERIFY_PASS} PASS, ${VERIFY_FAIL} FAIL (details in ${VERIFY_LOG})"
 fi
