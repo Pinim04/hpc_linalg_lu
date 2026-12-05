@@ -204,7 +204,7 @@ For each selected dataset, the script:
 
 3. Performs a warm-up run followed by the requested number of timed runs. The individual timings are saved in `results/cuda/timings/<DATASET>.csv`. The script also records the median, mean, minimum and maximum timings in `results/cuda/summary.csv`.
 
-4. Checks correctness on the `STANDARD` dataset by comparing the CUDA array dump with a CPU baseline dump.
+4. Checks correctness on the `STANDARD` dataset with `-DLU_VERIFY` builds: the PolyBench init (rank 1, so the factorization breaks down into NaN) is replaced by a diagonally dominant matrix, and the GPU result is compared element-wise with a CPU LU of the same variant. This is done for `lu.cu` and for `lu_lib.cu` at every block size in `LIB_BS`.
 
 5. Runs `nvprof` on the `STANDARD` dataset by default. When `RUN_NVPROF=1` is set, it runs `nvprof` on every selected dataset. For each profiled dataset, it collects:
    - Profiling summary
@@ -213,7 +213,6 @@ For each selected dataset, the script:
 
    The profiling results are saved in `results/cuda/nvprof/`. These profiling runs are separate from the timed benchmark runs and should not be used as the benchmark timing results.
 
-For the correctness check, the script compiles `lu_baseline.c` from the current directory. This file is not included in the CUDA folder, so copy it from `Assignment#1/OpenMP/lu/` into the CUDA folder before running the benchmark. If the file is missing, the script prints a warning and skips the correctness check.
 
 **Requirements:** CUDA Toolkit (`nvcc` and `nvprof`), `g++`/`gcc`, `python3` for the statistics, and `sudo` privileges for running `nvprof`.
 

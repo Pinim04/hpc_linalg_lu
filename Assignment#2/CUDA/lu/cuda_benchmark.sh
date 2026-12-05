@@ -2,13 +2,17 @@
 set -euo pipefail
 
 EXE="./lu.exe"
-BASELINE_SRC="lu_baseline.c"
-BASELINE_REF="./lu_baseline_ref"
-BASELINE_DUMP="./baseline_dump.txt"
-CUDA_DUMP="./cuda_dump.txt"
+LIB_EXE="./lu_lib.exe"
+# Block sizes for the cuBLAS/cuSOLVER version (lu_lib.cu); B=0 = one cusolverDnSgetrf call.
+LIB_BS="${LIB_BS:-0 32 64 128 256 512}"
+RUN_LIB="${RUN_LIB:-1}"     # RUN_LIB=0 skips everything about lu_lib
 CUDA_BIN_DIR="${CUDA_HOME:-/usr/local/cuda}/bin"
-UTIL_DIR="${UTIL_DIR:-../../../utilities}"
+if [ -z "${UTIL_DIR:-}" ]; then
+    if [ -d ../utilities ]; then UTIL_DIR="../utilities"; else UTIL_DIR="../../../utilities"; fi
+fi
+export UTIL_DIR   # the Makefile reads it too
 
+# First argument is the number of repetitions if it is a number (default 10).
 REPS=10
 
 if [[ "${1:-}" =~ ^[0-9]+$ ]]; then
@@ -57,17 +61,16 @@ get_gpu_freq() {
         || echo "n/a"
 }
 
-generate_baseline_dump() {
-    if [ ! -f "$BASELINE_SRC" ]; then
-        echo " [WARNING] $BASELINE_SRC not found; skipping baseline dump creation."
-        return 1
-    fi
-
-    echo "Generating temporary baseline dump in $PWD..."
-    gcc -O2 -I. -I"$UTIL_DIR" "$UTIL_DIR/polybench.c" "$BASELINE_SRC" \
-        -DPOLYBENCH_DUMP_ARRAYS -lm -o "$BASELINE_REF"
-    "$BASELINE_REF" 2> "$BASELINE_DUMP" > /dev/null
-    rm -f "$BASELINE_REF"
+# Median, mean, min and max of the "seconds" column of a timing CSV.
+timing_stats() {
+    python3 - "$1" << 'EOF'
+import csv, sys, statistics
+vals = []
+with open(sys.argv[1]) as f:
+    for row in csv.DictReader(f):
+        vals.append(float(row["seconds"]))
+print(f"{statistics.median(vals):.6f},{statistics.mean(vals):.6f},{min(vals):.6f},{max(vals):.6f}")
+EOF
 }
 
 check_nvcc_for_env() {
@@ -125,6 +128,10 @@ echo "Saving environment..."
 
 SUMMARY_CSV="results/cuda/summary.csv"
 echo "dataset,reps,median_s,mean_s,min_s,max_s" > "$SUMMARY_CSV"
+LIB_SUMMARY_CSV="results/cuda/summary_lu_lib.csv"
+if [ "$RUN_LIB" == "1" ]; then
+    echo "dataset,B,reps,median_s,mean_s,min_s,max_s" > "$LIB_SUMMARY_CSV"
+fi
 
 NVPROF_CMD=""
 if command -v nvprof &> /dev/null; then
@@ -143,20 +150,19 @@ for DS in "${DATASETS[@]}"; do
     DS_FLAG=$(get_dataset_flags "$DS")
     echo " -> Evaluating $DS dataset..."
 
-    # Correctness check on STANDARD using temporary local dumps, then delete both
+    # Correctness check on STANDARD: LU_VERIFY builds replace the PolyBench init (rank 1,
+    # so the factorization breaks down) with a diagonally dominant matrix and compare the
+    # GPU result element-wise with a CPU LU of the same variant.
     if [ "$DS" == "STANDARD" ]; then
-        if generate_baseline_dump; then
-            echo "Building CUDA binary with POLYBENCH_DUMP_ARRAYS for correctness check..."
-            make EXT_CXXFLAGS="${DS_FLAG} -DPOLYBENCH_DUMP_ARRAYS" clean all &> /dev/null
-            "$EXE" 2> "$CUDA_DUMP" > /dev/null
-
-            if diff -u "$BASELINE_DUMP" "$CUDA_DUMP" > /dev/null; then
-                echo " [OK] Output matches baseline dump!"
-            else
-                echo " [WARNING] Output differs from baseline dump!"
-            fi
+        echo "LU_VERIFY checks (diagonally dominant matrix vs CPU reference)..."
+        make EXT_CXXFLAGS="${DS_FLAG} -DLU_VERIFY" clean all &> /dev/null
+        echo " [verify] lu.cu:       $("$EXE" 2> /dev/null | grep VERIFY || echo 'no VERIFY line')"
+        if [ "$RUN_LIB" == "1" ]; then
+            make -B EXERCISE=lu_lib.cu EXT_CXXFLAGS="${DS_FLAG} -DLU_VERIFY" &> /dev/null
+            for B in $LIB_BS; do
+                echo " [verify] lu_lib:      $("$LIB_EXE" "$B" 2> /dev/null | grep VERIFY || echo "B=$B: no VERIFY line")"
+            done
         fi
-        rm -f "$BASELINE_DUMP" "$CUDA_DUMP" "$BASELINE_REF"
     fi
 
     # Build with POLYBENCH_TIME (no dump) and capture --ptxas-options=-v output
@@ -190,15 +196,7 @@ for DS in "${DATASETS[@]}"; do
         echo "${r},${T_SEC}" >> "$RUN_CSV"
     done
 
-    STATS=$(python3 - "$RUN_CSV" << 'EOF'
-import csv, sys, statistics
-vals = []
-with open(sys.argv[1]) as f:
-    for row in csv.DictReader(f):
-        vals.append(float(row["seconds"]))
-print(f"{statistics.median(vals):.6f},{statistics.mean(vals):.6f},{min(vals):.6f},{max(vals):.6f}")
-EOF
-)
+    STATS=$(timing_stats "$RUN_CSV")
     echo "${DS},${REPS},${STATS}" >> "$SUMMARY_CSV"
 
     CPU_TEMP=$(( $(cat /sys/class/thermal/thermal_zone1/temp 2>/dev/null || echo 0) / 1000 ))
@@ -206,6 +204,24 @@ EOF
     echo "[CUDA - $DS] | CPU Temp: ${CPU_TEMP}C | GPU Temp: ${GPU_TEMP}C | GPU Freq: $(get_gpu_freq) | Background CPU: ${BG_CPU}% | Users: $(who | wc -l)" >> env/environment_conditions_cuda.txt
 
     echo "[COMPLETED] $DS -> median,mean,min,max = $STATS"
+
+    # B sweep of the cuBLAS/cuSOLVER version. One build per dataset, B is a run-time argument.
+    # The time is the first stdout line (PolyBench timer); stderr is discarded.
+    if [ "$RUN_LIB" == "1" ]; then
+        make -B EXERCISE=lu_lib.cu EXT_CXXFLAGS="${DS_FLAG} -DPOLYBENCH_TIME" > "results/cuda/ptxas/lu_lib_${DS}.txt" 2>&1
+        for B in $LIB_BS; do
+            "$LIB_EXE" "$B" &> /dev/null    # warm-up
+            LIB_RUN_CSV="results/cuda/timings/lu_lib_${DS}_B${B}.csv"
+            echo "run,seconds" > "$LIB_RUN_CSV"
+            for r in $(seq 1 "$REPS"); do
+                T_SEC=$("$LIB_EXE" "$B" 2> /dev/null | head -n 1)
+                echo "${r},${T_SEC}" >> "$LIB_RUN_CSV"
+            done
+            LIB_STATS=$(timing_stats "$LIB_RUN_CSV")
+            echo "${DS},${B},${REPS},${LIB_STATS}" >> "$LIB_SUMMARY_CSV"
+            echo "[COMPLETED] $DS lu_lib B=$B -> median,mean,min,max = $LIB_STATS"
+        done
+    fi
     echo ""
 done
 
@@ -213,3 +229,8 @@ echo "========================================"
 echo "       CUDA BENCHMARK SUMMARY"
 echo "========================================"
 column -t -s, "$SUMMARY_CSV" || cat "$SUMMARY_CSV"
+if [ "$RUN_LIB" == "1" ]; then
+    echo ""
+    echo "lu_lib (cuBLAS/cuSOLVER) B sweep:"
+    column -t -s, "$LIB_SUMMARY_CSV" || cat "$LIB_SUMMARY_CSV"
+fi
