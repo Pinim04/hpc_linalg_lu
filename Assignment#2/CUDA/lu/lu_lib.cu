@@ -1,6 +1,7 @@
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
 #include <cusolverDn.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -133,18 +134,52 @@ static void print_array(int n, DATA_TYPE POLYBENCH_2D(A, N, N, n, n)) {
 
 /* ------------------------------------------------------------------------- */
 
+#define M(i, j) (d_A + (i) + (size_t)(j) * n) // col-major address helper
 /* Main computational kernel. The whole function will be timed, including the
  * call and return. */
 static void kernel_lu(int n, DATA_TYPE *h_A, DATA_TYPE *d_A, size_t nbytes,
-                      cusolverDnHandle_t solver, DATA_TYPE *d_work,
-                      int *d_info) {
+                      cusolverDnHandle_t solver, DATA_TYPE *d_work, int *d_info,
+                      cublasHandle_t blas, int B) {
 
   CUDA_CHECK(cudaMemcpy(d_A, h_A, nbytes, cudaMemcpyHostToDevice));
 
-  CUSOLVER_CHECK(cusolverDnSgetrf(solver, n, n, d_A, n, d_work, NULL, d_info));
+  if (B > 0) {
+    // constants for blas
+    const float one = 1.0f, minus_one = -1.0f;
+
+    for (int k = 0; k < n; k += B) {
+      /* panel width: B, except for a narrower last block */
+      int kb = std::min(B, n - k);
+      /* size of the trailing matrix (0 on the last step) */
+      int t = n - k - kb;
+
+      // panel factorization
+      CUSOLVER_CHECK(cusolverDnSgetrf(solver, n - k, kb, M(k, k), n, d_work,
+                                      NULL, d_info));
+
+      /*
+        only do the following in case there is a trailing matrix
+        (otherwise the last panel is the whole matrix and we are done)
+      */
+      if (t > 0) {
+        // udate A_12
+        CUBLAS_CHECK(cublasStrsm(blas, CUBLAS_SIDE_LEFT, CUBLAS_FILL_MODE_LOWER,
+                                 CUBLAS_OP_N, CUBLAS_DIAG_UNIT, kb, t, &one,
+                                 M(k, k), n, M(k, k + kb), n));
+        // update trailing matrix A_22
+        CUBLAS_CHECK(cublasSgemm(blas, CUBLAS_OP_N, CUBLAS_OP_N, t, t, kb,
+                                 &minus_one, M(k + kb, k), n, M(k, k + kb), n,
+                                 &one, M(k + kb, k + kb), n));
+      }
+    }
+  } else {
+    CUSOLVER_CHECK(
+        cusolverDnSgetrf(solver, n, n, d_A, n, d_work, NULL, d_info));
+  }
 
   CUDA_CHECK(cudaMemcpy(h_A, d_A, nbytes, cudaMemcpyDeviceToHost));
 }
+#undef M
 
 #ifdef LU_VERIFY
 /* Plain CPU LU, same variant as the GPU code (row k divided by the pivot). */
@@ -164,6 +199,23 @@ int main(int argc, char **argv) {
   int n = N;
   size_t nbytes = sizeof(DATA_TYPE) * (size_t)n * (size_t)n;
 
+  /* Block size from the command line: ./lu_lib.exe [B]
+     B = 0 (default): one cusolverDnSgetrf call on the whole matrix (reference).
+     B > 0: blocked loop with panel width B (B >= n gives a single panel). */
+  int B = 0;
+  if (argc > 1) {
+    char *end;
+    long b = strtol(argv[1], &end, 10);
+    if (*argv[1] == '\0' || *end != '\0' || b < 0 || b > INT_MAX) {
+      fprintf(
+          stderr,
+          "usage: %s [B], with B a non-negative integer (0 = single getrf)\n",
+          argv[0]);
+      return EXIT_FAILURE;
+    }
+    B = (int)b;
+  }
+
   /* Variable declaration/allocation. */
   DATA_TYPE *h_A = NULL;
   DATA_TYPE *d_A = NULL;
@@ -179,6 +231,10 @@ int main(int argc, char **argv) {
   CUDA_CHECK(cudaMalloc((void **)&d_info, sizeof(int)));
   float *d_work = nullptr; /* device workspace for getrf */
   int lwork = 0;
+  int work_cols =
+      (B == 0)
+          ? n
+          : std::min(B, n); /* columns of the largest getrf job in this run */
 
   /* mem allocation */
   CUDA_CHECK(cudaMallocHost((void **)&h_A, nbytes));
@@ -192,14 +248,17 @@ int main(int argc, char **argv) {
   memcpy(ref, h_A, nbytes);
 #endif
 
-  CUSOLVER_CHECK(cusolverDnSgetrf_bufferSize(solver, n, n, d_A, n, &lwork));
-  CUDA_CHECK(cudaMalloc((void **)&d_work, sizeof(float) * lwork));
+  /* allocate mem for the cuSOLVER workspace */
+  CUSOLVER_CHECK(
+      cusolverDnSgetrf_bufferSize(solver, n, work_cols, d_A, n, &lwork));
+  CUDA_CHECK(cudaMalloc((void **)&d_work,
+                        sizeof(float) * lwork)); /* workspace for getrf */
 
   /* Start timer. */
   polybench_start_instruments;
 
   /* Run kernel. */
-  kernel_lu(n, h_A, d_A, nbytes, solver, d_work, d_info);
+  kernel_lu(n, h_A, d_A, nbytes, solver, d_work, d_info, blas, B);
 
   /* Stop and print timer. */
   polybench_stop_instruments;
@@ -227,9 +286,9 @@ int main(int argc, char **argv) {
     if (r > max_rel)
       max_rel = r;
   }
-  printf("VERIFY n=%d: max|gpu-cpu| = %.3e, max relative = %.3e, non-finite = "
-         "%d -> %s\n",
-         n, max_abs, max_rel, bad,
+  printf("VERIFY n=%d B=%d: max|gpu-cpu| = %.3e, max relative = %.3e, "
+         "non-finite = %d -> %s\n",
+         n, B, max_abs, max_rel, bad,
          (bad == 0 && max_rel < 1e-3) ? "PASS" : "FAIL");
   free(ref);
 #endif
