@@ -172,7 +172,7 @@ Useful flags (pass them via `EXT_CXXFLAGS`):
 
 - `-DPOLYBENCH_DUMP_ARRAYS` dumps the result matrix to stderr (for correctness checks)
 
-- `-DBX=<x> -DBY=<y>` sets the block shape of `lu_trailing`
+- `-DBX=<x> -DBY=<y>` sets the block shape
 
 Other Makefile targets:
 

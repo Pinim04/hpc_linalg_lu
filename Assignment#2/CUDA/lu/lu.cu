@@ -125,7 +125,7 @@ __global__ void lu_col_panel_tiles(DATA_TYPE *A, int n, int k, int tile_n)
 }
 
 
-/* Kernel 4: Update the trailing matrix */
+/* Kernel 4: Update the trailing matrix (one cell per thread)*/
 __global__ void lu_trailing_tiles(DATA_TYPE *A, int n, int k, int tile_n, int rem)
 {
     int local_row = blockIdx.y * blockDim.y + threadIdx.y; // Local row index within the tile
@@ -182,8 +182,8 @@ static void kernel_lu(int n, DATA_TYPE *h_A, DATA_TYPE *d_A, size_t nbytes)
         CUDA_CHECK(cudaGetLastError());
 
         // Update the trailing matrix.
-        dim3 block(TILE_SIZE, TILE_SIZE);
-        dim3 grid((rem + TILE_SIZE - 1) / TILE_SIZE, (rem + TILE_SIZE - 1) / TILE_SIZE);
+        dim3 block(BX, BY); // Launch BX x BY threads per block.
+        dim3 grid((rem + BX - 1) / BX, (rem + BY - 1) / BY); // Launch enough blocks to cover the remaining matrix.
         lu_trailing_tiles<<<grid, block>>>(d_A, n, k, tile_n, rem);
         
         CUDA_CHECK(cudaGetLastError());
