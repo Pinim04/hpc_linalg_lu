@@ -6,7 +6,7 @@ ifndef EXERCISE
 EXERCISE := lu.cu
 endif
 
-UTIL_DIR  ?= ../../../utilities
+UTIL_DIR  ?= ../utilities
 BUILD_DIR ?= ./build
 
 NVCC := $(CUDA_HOME)/bin/nvcc
