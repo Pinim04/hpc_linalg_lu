@@ -1,9 +1,37 @@
+/*
+ * Tiled LU (teammate's implementation, branch Assignment#2-Start).
+ *
+ * Same factorization as the PolyBench kernel, stored in place, no pivoting:
+ *   L = lower triangle INCLUDING the diagonal
+ *   U = strictly upper triangle, unit diagonal implied (row k is divided by the pivot)
+ *
+ * Per tile step k (tile width TILE_SIZE, default 16):
+ *   1. lu_diagonal_tile    <<<1, 1>>>        serial factorization of the diagonal tile
+ *   2. lu_row_panel_tiles  <<<tiles, 1>>>    tiles to the right (one thread per tile)
+ *   3. lu_col_panel_tiles  <<<tiles, 1>>>    tiles below (one thread per tile)
+ *   4. lu_trailing_tiles   <<<grid, BXxBY>>> trailing update, one element per thread
+ *
+ * Build options (EXT_CXXFLAGS): -DTILE_SIZE=t, -DBX=x -DBY=y (trailing kernel block),
+ * -DLU_N=n (custom size), -DLU_VERIFY (correctness check with lu_verify.h),
+ * -DLU_NO_WARMUP (time the first run, including one-time start-up costs).
+ */
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <cuda.h>
 #include <polybench.h>
+
+/* Custom size for testing: -DLU_N=37 (same option as lu_lib.cu). */
+#ifdef LU_N
+#define N LU_N
+#endif
+
 #include "lu.h"
+
+#ifdef LU_VERIFY
+#include "lu_verify.h"
+#endif
 
 #ifndef TILE_SIZE
 #define TILE_SIZE 16
@@ -34,6 +62,10 @@ static void init_array(int n, DATA_TYPE POLYBENCH_2D(A, N, N, n, n))
     for (i = 0; i < n; i++)
         for (j = 0; j < n; j++)
             A[i][j] = ((DATA_TYPE)(i + 1) * (j + 1)) / n;
+
+#ifdef LU_VERIFY
+    lu_verify_fill(n, &A[0][0]); /* diagonally dominant test matrix */
+#endif
 }
 
 
@@ -238,6 +270,23 @@ int main(int argc, char **argv)
 
     init_array(n, (DATA_TYPE (*)[N])h_A);
 
+#ifdef LU_VERIFY
+    DATA_TYPE *A0 = (DATA_TYPE *)malloc(nbytes); /* original matrix */
+    memcpy(A0, h_A, nbytes);
+#endif
+
+#ifndef LU_NO_WARMUP
+    /* Untimed warm-up on a copy of the input, so one-time start-up costs
+       (module loading, first launches) are not measured. Same policy in all versions. */
+    {
+        DATA_TYPE *h_tmp = NULL;
+        CUDA_CHECK(cudaMallocHost((void **)&h_tmp, nbytes));
+        memcpy(h_tmp, h_A, nbytes);
+        kernel_lu(n, h_tmp, d_A, nbytes);
+        CUDA_CHECK(cudaFreeHost(h_tmp));
+    }
+#endif
+
     polybench_start_instruments;
 
     kernel_lu(n, h_A, d_A, nbytes);
@@ -245,6 +294,13 @@ int main(int argc, char **argv)
     polybench_stop_instruments;
 
     polybench_print_instruments;
+
+#ifdef LU_VERIFY
+    char label[32];
+    snprintf(label, sizeof(label), "TILE_SIZE=%d", TILE_SIZE);
+    lu_verify_report(n, label, A0, h_A);
+    free(A0);
+#endif
 
     polybench_prevent_dce(print_array(n, (DATA_TYPE (*)[N])h_A));
 

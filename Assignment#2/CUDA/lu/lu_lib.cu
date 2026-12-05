@@ -24,6 +24,10 @@
 /* Default data type is float, default size is 1024. */
 #include "lu.h"
 
+#ifdef LU_VERIFY
+#include "lu_verify.h"
+#endif
+
 /*
  * Blocked LU as a host loop over library calls (cuSOLVER getrf + cuBLAS
  * trsm/gemm).
@@ -32,8 +36,7 @@
  * no pivoting: L = lower triangle INCLUDING the diagonal U = strictly upper
  * triangle, unit diagonal implied
  *
- * Sources for the structure (see Assignment#2/NOTES_blocked_lu.md, "Session
- * 2026-12-05"):
+ * Sources for the structure (see Assignment#2/NOTES_summary.md):
  *   - Reference LAPACK SGETRF, "right-looking Level 3 BLAS version":
  *     https://github.com/Reference-LAPACK/lapack/blob/04bb0de13aaf9eb7b140c9b7d13d30443e9c1f8d/SRC/sgetrf.f
  *   - MAGMA magma_sgetrf_nopiv_gpu (the same loop without pivoting):
@@ -42,10 +45,12 @@
  *   - cuBLAS doc 1.1: "the cuBLAS library uses column-major storage".
  *     So the libraries see the row-major buffer as A^T.
  *
- * -DLU_VERIFY replaces the PolyBench init (which is rank 1, so the
- * factorization divides by ~0 and fills the matrix with NaN) with a diagonally
- * dominant matrix, and checks the GPU result against a plain CPU LU of the same
- * variant.
+ * -DLU_VERIFY replaces the PolyBench init (rank 1: the factorization breaks
+ * down) with a diagonally dominant matrix and checks the result with
+ * lu_verify.h (LAPACK SGET01 residual + CPU reference).
+ *
+ * Timing: one untimed warm-up factorization runs before the timer, so the
+ * one-time library start-up cost is not measured. -DLU_NO_WARMUP disables it.
  */
 
 /* The S (single precision) library routines are used below: DATA_TYPE must be
@@ -64,14 +69,10 @@ static void init_array(int n, DATA_TYPE POLYBENCH_2D(A, N, N, n, n)) {
 
     for (j = 0; j < n; j++)
 
-#ifdef LU_VERIFY
-      /* diagonally dominant: no pivoting needed, factorization is well defined
-       */
-      A[i][j] = (i == j)
-                    ? (DATA_TYPE)n
-                    : (DATA_TYPE)((i * 7 + j * 13) % 17) / 17 - (DATA_TYPE)0.5;
-#else
       A[i][j] = ((DATA_TYPE)(i + 1) * (j + 1)) / n;
+
+#ifdef LU_VERIFY
+  lu_verify_fill(n, &A[0][0]); /* diagonally dominant test matrix */
 #endif
 }
 
@@ -162,7 +163,7 @@ static void kernel_lu(int n, DATA_TYPE *h_A, DATA_TYPE *d_A, size_t nbytes,
         (otherwise the last panel is the whole matrix and we are done)
       */
       if (t > 0) {
-        // udate A_12
+        // update A_12
         CUBLAS_CHECK(cublasStrsm(blas, CUBLAS_SIDE_LEFT, CUBLAS_FILL_MODE_LOWER,
                                  CUBLAS_OP_N, CUBLAS_DIAG_UNIT, kb, t, &one,
                                  M(k, k), n, M(k, k + kb), n));
@@ -180,19 +181,6 @@ static void kernel_lu(int n, DATA_TYPE *h_A, DATA_TYPE *d_A, size_t nbytes,
   CUDA_CHECK(cudaMemcpy(h_A, d_A, nbytes, cudaMemcpyDeviceToHost));
 }
 #undef M
-
-#ifdef LU_VERIFY
-/* Plain CPU LU, same variant as the GPU code (row k divided by the pivot). */
-static void lu_reference(int n, DATA_TYPE *A) {
-  for (int k = 0; k < n - 1; k++) {
-    for (int j = k + 1; j < n; j++)
-      A[k * n + j] /= A[k * n + k];
-    for (int i = k + 1; i < n; i++)
-      for (int j = k + 1; j < n; j++)
-        A[i * n + j] -= A[i * n + k] * A[k * n + j];
-  }
-}
-#endif
 
 int main(int argc, char **argv) {
   /* Retrieve problem size. */
@@ -244,8 +232,8 @@ int main(int argc, char **argv) {
   init_array(n, (DATA_TYPE(*)[N])h_A);
 
 #ifdef LU_VERIFY
-  DATA_TYPE *ref = (DATA_TYPE *)malloc(nbytes);
-  memcpy(ref, h_A, nbytes);
+  DATA_TYPE *A0 = (DATA_TYPE *)malloc(nbytes); /* original matrix */
+  memcpy(A0, h_A, nbytes);
 #endif
 
   /* allocate mem for the cuSOLVER workspace */
@@ -253,6 +241,17 @@ int main(int argc, char **argv) {
       cusolverDnSgetrf_bufferSize(solver, n, work_cols, d_A, n, &lwork));
   CUDA_CHECK(cudaMalloc((void **)&d_work,
                         sizeof(float) * lwork)); /* workspace for getrf */
+
+#ifndef LU_NO_WARMUP
+  /* Untimed warm-up on a copy of the input (see the header comment). */
+  {
+    DATA_TYPE *h_tmp = NULL;
+    CUDA_CHECK(cudaMallocHost((void **)&h_tmp, nbytes));
+    memcpy(h_tmp, h_A, nbytes);
+    kernel_lu(n, h_tmp, d_A, nbytes, solver, d_work, d_info, blas, B);
+    CUDA_CHECK(cudaFreeHost(h_tmp));
+  }
+#endif
 
   /* Start timer. */
   polybench_start_instruments;
@@ -271,26 +270,10 @@ int main(int argc, char **argv) {
     printf("cuSOLVER info: %d\n", info);
 
 #ifdef LU_VERIFY
-  lu_reference(n, ref);
-  /* element-wise relative error; the 1e-3 floor keeps entries close to 0 from
-   * dominating */
-  double max_abs = 0.0, max_rel = 0.0;
-  int bad = 0;
-  for (size_t idx = 0; idx < (size_t)n * n; idx++) {
-    if (!isfinite(h_A[idx]))
-      bad++;
-    double d = fabs((double)h_A[idx] - (double)ref[idx]);
-    double r = d / fmax(fabs((double)ref[idx]), 1e-3);
-    if (d > max_abs)
-      max_abs = d;
-    if (r > max_rel)
-      max_rel = r;
-  }
-  printf("VERIFY n=%d B=%d: max|gpu-cpu| = %.3e, max relative = %.3e, "
-         "non-finite = %d -> %s\n",
-         n, B, max_abs, max_rel, bad,
-         (bad == 0 && max_rel < 1e-3) ? "PASS" : "FAIL");
-  free(ref);
+  char label[32];
+  snprintf(label, sizeof(label), "B=%d", B);
+  lu_verify_report(n, label, A0, h_A);
+  free(A0);
 #endif
 
   /* Prevent dead-code elimination. All live-out data must be printed by the

@@ -54,7 +54,12 @@ $(BUILD_DIR)/%.c.o: %.c
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 all: $(EXE)
 
-.PHONY: run profile metrics clean
+.PHONY: run profile metrics clean selftest
+
+# Host-only self-test of the correctness check in lu_verify.h (no GPU needed).
+selftest:
+	$(CXX) -O2 -I. -DLU_VERIFY test_lu_verify.cpp -o test_lu_verify.exe -lm
+	./test_lu_verify.exe
 run: $(EXE)
 	./$(EXE)
 
