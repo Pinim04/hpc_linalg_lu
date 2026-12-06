@@ -115,6 +115,7 @@ Assignment#2/
     │   ├── lu.h                        # Dataset sizes and DATA_TYPE (float by default)
     │   ├── Makefile                    # nvcc build, targets: all, run, profile, metrics, selftest, clean
     │   ├── cuda_benchmark.sh           # Correctness + timing + profiling pipeline
+    │   ├── init_compare.sh             # Timing with the PolyBench vs the LU_VERIFY input matrix
     │   ├── results/cuda/               # Output of cuda_benchmark.sh
     │   │   ├── summary.csv             # lu.cu: median / mean / min / max per dataset and TILE_SIZE
     │   │   ├── summary_lu_unblocked.csv
@@ -122,7 +123,8 @@ Assignment#2/
     │   │   ├── verify.txt              # LU_VERIFY result lines
     │   │   ├── timings/                # Per-run timings
     │   │   ├── ptxas/                  # Build logs with registers / shared memory reported by ptxas
-    │   │   └── nvprof/                 # nvprof summary, GPU trace and SM metrics
+    │   │   ├── init_compare.csv        # Output of init_compare.sh
+    │   │   └── nvprof/                 # nvprof summary, GPU trace, SM metrics, extra metrics
     │   └── env/                        # Machine/environment snapshot taken by the script
     └── utilities/                      # PolyBench runtime (polybench.c/h)
 ```
@@ -199,6 +201,8 @@ The PolyBench timer wraps the whole `kernel_lu` call: host-to-device copy, all k
 
 Every program runs one **untimed warm-up factorization** on a copy of the input before the timer. Without it, the first library calls of each process include a one-time start-up cost (module loading and library initialization, about 30–40 ms on an RTX 4070 laptop), which is larger than the whole factorization at `N = 1024`. The same policy applies to all three implementations. Build with `-DLU_NO_WARMUP` to measure the first run instead.
 
+The timed call is also wrapped in `cudaProfilerStart()` / `cudaProfilerStop()` (outside the timer). With `nvprof --profile-from-start off`, as used by the script and the Makefile, only the timed factorization is profiled and the warm-up is left out (NVIDIA [Profiler User's Guide](https://docs.nvidia.com/cuda/profiler-users-guide/index.html#focused-profiling), "Focused Profiling"). Without that flag, nvprof records both factorizations.
+
 ### Dataset sizes
 
 Same `N` as Assignment #1, but `DATA_TYPE` defaults to `float` here, so the matrices take half the space.
@@ -247,7 +251,7 @@ Other Makefile targets:
 
 ```sh
 make run        # build and run
-make profile    # nvprof summary (uses sudo)
+make profile    # nvprof summary of the timed factorization (uses sudo)
 make metrics    # nvprof GPU trace with eligible_warps_per_cycle, achieved_occupancy, sm_efficiency, ipc (uses sudo)
 make selftest   # host-only self-test of lu_verify.h
 make clean
@@ -271,10 +275,12 @@ Options are environment variables, set in front of the command:
 | :--- | :--- | :--- |
 | `ARCH` | `sm_53` | GPU architecture passed to the Makefile (`sm_53` = Jetson Nano, `sm_89` = RTX 4070 laptop) |
 | `CUDA_HOME` | `/usr/local/cuda` | CUDA installation (`nvcc`, `nvprof`, `deviceQuery`) |
-| `TILE_SIZES` | `8 16 32` | tile widths for `lu.cu` (one build each) |
+| `TILE_SIZES` | `32 16 8` | tile widths for `lu.cu` (one build each); nvprof profiles the first one |
 | `LIB_BS` | `0 32 64 128 256 512` | block sizes for `lu_lib.cu` (`0` = one `cusolverDnSgetrf` call) |
 | `RUN_UNBLOCKED`, `RUN_TILED`, `RUN_LIB` | `1` | set to `0` to skip `lu_unblocked.cu`, `lu.cu` or `lu_lib.cu` |
 | `VERIFY_SMALL` | `0` | `1` adds `LU_VERIFY` checks for `n = 1, 2, 3, 5, 10, 37, 50` |
+| `NVPROF_EXTRA_DATASETS` | `STANDARD LARGE` | datasets that also get the extra nvprof metrics; empty (`NVPROF_EXTRA_DATASETS=`) for none |
+| `NVPROF_EXTRA_METRICS` | see the script | comma-separated nvprof metric list for that run |
 
 #### Running on the Jetson Nano
 
@@ -315,11 +321,41 @@ The script:
 
 3. For each dataset and implementation, compiles with `-DPOLYBENCH_TIME` (build log with the `ptxas -v` output in `results/cuda/ptxas/`), performs a warm-up run followed by the requested number of timed runs, and saves the individual timings in `results/cuda/timings/` and the median, mean, minimum and maximum in the summary CSV of that implementation.
 
-4. If `nvprof` is available, profiles `lu.cu` (first tile size) on every dataset: profiling summary, GPU execution trace, and SM metrics (eligible warps per cycle, achieved occupancy, SM efficiency, IPC), saved in `results/cuda/nvprof/`. These runs are separate from the timed runs and should not be used as timing results.
+4. If `nvprof` is available, profiles `lu.cu` (first tile size of `TILE_SIZES`, T = 32 by default) on every dataset: profiling summary, GPU execution trace, and SM metrics (eligible warps per cycle, achieved occupancy, SM efficiency, IPC), saved in `results/cuda/nvprof/<DATASET>_{summary,trace,metrics}.txt`. All nvprof runs use `--profile-from-start off`, so they cover only the timed factorization (see "What is timed"). These runs are separate from the timed runs and should not be used as timing results.
+
+5. On the datasets in `NVPROF_EXTRA_DATASETS` (STANDARD and LARGE by default), runs nvprof once more with the extra metrics, one line per kernel (min / max / avg), saved in `results/cuda/nvprof/<DATASET>_metrics_extra.txt`. Every metric pass replays each kernel, so this is limited to the datasets where it stays fast. The default list covers:
+   - floating-point work and memory traffic: `flop_count_sp`, `dram_utilization`, `l2_read_throughput`, `l2_write_throughput`, `sysmem_read_bytes`, `sysmem_write_bytes`;
+   - memory access efficiency: `gld_efficiency`, `gst_efficiency`, `gld_transactions_per_request`, `shared_efficiency`, `shared_load_transactions_per_request` (above 1 = shared-memory bank conflicts), `global_hit_rate`;
+   - why warps wait: `stall_memory_dependency`, `stall_exec_dependency`, `stall_sync` (`__syncthreads()`), `stall_pipe_busy`, `stall_memory_throttle`, `stall_not_selected`;
+   - unit usage: `single_precision_fu_utilization`, `ldst_fu_utilization`, `shared_utilization`, `issue_slot_utilization`, `warp_execution_efficiency`.
+   - totals per kernel: `inst_executed` (instructions) and `gld_transactions` (global load transactions), to compare the tile sizes.
+
+   All of them are in the metric list of the Jetson Nano (`nvprof --query-metrics`); it has no direct DRAM throughput metric, only `dram_utilization` (0 to 10).
 
 A run overwrites the summary CSVs, `verify.txt` and `env/environment_conditions_cuda.txt`, also when it covers only some datasets.
 
 **Requirements:** CUDA Toolkit (`nvcc`, cuBLAS, cuSOLVER; `nvprof` optional), `g++`, `python3` for the statistics, and `sudo` privileges for running `nvprof`.
+
+### Input matrix check (`init_compare.sh`)
+
+The benchmark times the PolyBench input, which is rank 1: the factorization breaks down and fills the matrix with NaN/Inf. `init_compare.sh` checks whether that changes the timings. It builds every implementation twice, with the PolyBench input and with the `LU_VERIFY` input (diagonally dominant), and runs the two builds alternately:
+
+```sh
+cd "Assignment#2/CUDA/lu"
+bash ./init_compare.sh                                   # STANDARD and LARGE, 5 runs per build (Jetson Nano)
+REPS=10 DATASETS="STANDARD" bash ./init_compare.sh
+ARCH=sm_89 bash ./init_compare.sh                        # on the RTX 4070 laptop
+```
+
+| Variable | Default | Meaning |
+| :--- | :--- | :--- |
+| `ARCH` | `sm_53` | GPU architecture passed to the Makefile |
+| `REPS` | `5` | timed runs per build |
+| `DATASETS` | `STANDARD LARGE` | datasets to compare |
+| `TILE` | `32` | tile width for `lu.cu` |
+| `LIB_BS` | `0 128` | block sizes for `lu_lib.cu` |
+
+The result is `results/cuda/init_compare.csv` (`dataset,impl,param,init,median_s,min_s,max_s`, `init` = `rank1` or `verify`). If each pair agrees within the usual run-to-run spread, the benchmark timings do not depend on the input. The `LU_VERIFY` builds run the O(n³) CPU check after the timer (not timed, but slow on the Nano), so `EXTRALARGE` is not in the default list.
 
 ### Credits
 

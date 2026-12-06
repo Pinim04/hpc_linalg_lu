@@ -1,4 +1,5 @@
 #include <cublas_v2.h>
+#include <cuda_profiler_api.h>
 #include <cuda_runtime.h>
 #include <cusolverDn.h>
 #include <algorithm>
@@ -254,6 +255,11 @@ int main(int argc, char **argv) {
   }
 #endif
 
+  /* nvprof --profile-from-start off records only the region between cudaProfilerStart and
+     cudaProfilerStop, i.e. the timed factorization and not the warm-up (NVIDIA Profiler
+     User's Guide, "Focused Profiling"). Both calls are outside the timer. */
+  CUDA_CHECK(cudaProfilerStart());
+
   /* Start timer. */
   polybench_start_instruments;
 
@@ -262,6 +268,7 @@ int main(int argc, char **argv) {
 
   /* Stop and print timer. */
   polybench_stop_instruments;
+  CUDA_CHECK(cudaProfilerStop());
   polybench_print_instruments;
 
   /* check cusolver out flag */

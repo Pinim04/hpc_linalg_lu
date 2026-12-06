@@ -9,12 +9,16 @@ cd "$(dirname "$0")"   # all paths below (Makefile, ../utilities, results/, env/
 EXE="./lu.exe"
 UNB_EXE="./lu_unblocked.exe"
 LIB_EXE="./lu_lib.exe"
-TILE_SIZES="${TILE_SIZES:-8 16 32}"            # tile widths for lu.cu
+TILE_SIZES="${TILE_SIZES:-32 16 8}"            # tile widths for lu.cu
 LIB_BS="${LIB_BS:-0 32 64 128 256 512}"        # block sizes for lu_lib.cu; B=0 = one cusolverDnSgetrf call
 RUN_UNBLOCKED="${RUN_UNBLOCKED:-1}"            # 0 skips lu_unblocked.cu
 RUN_TILED="${RUN_TILED:-1}"                    # 0 skips lu.cu
 RUN_LIB="${RUN_LIB:-1}"                        # 0 skips lu_lib.cu
 VERIFY_SMALL="${VERIFY_SMALL:-0}"              # 1 adds LU_VERIFY checks on n = 1 2 3 5 10 37 50
+# Extra nvprof metrics (one line per kernel), only on these datasets: every metric pass replays each
+# kernel, so EXTRALARGE would take very long. Empty = none.
+NVPROF_EXTRA_DATASETS="${NVPROF_EXTRA_DATASETS-STANDARD LARGE}"
+NVPROF_EXTRA_METRICS="${NVPROF_EXTRA_METRICS:-flop_count_sp,dram_utilization,l2_read_throughput,l2_write_throughput,sysmem_read_bytes,sysmem_write_bytes,gld_efficiency,gst_efficiency,gld_transactions_per_request,shared_efficiency,shared_load_transactions_per_request,global_hit_rate,stall_memory_dependency,stall_exec_dependency,stall_sync,stall_pipe_busy,stall_memory_throttle,stall_not_selected,single_precision_fu_utilization,ldst_fu_utilization,shared_utilization,issue_slot_utilization,warp_execution_efficiency,inst_executed,gld_transactions}"
 SMALL_NS="1 2 3 5 10 37 50"
 CUDA_BIN_DIR="${CUDA_HOME:-/usr/local/cuda}/bin"
 export ARCH="${ARCH:-sm_53}"                    # GPU architecture for the Makefile: sm_53 = Jetson Nano, sm_89 = RTX 4070 laptop
@@ -247,17 +251,26 @@ for DS in "${DATASETS[@]}"; do
         for T in $TILE_SIZES; do
             build lu.cu "${DS_FLAG} -DPOLYBENCH_TIME -DTILE_SIZE=${T}" "results/cuda/ptxas/${DS}_T${T}.txt"
 
+            # --profile-from-start off: only the timed factorization is profiled, not the warm-up
+            # (the programs call cudaProfilerStart/Stop around it).
             if [ -n "$NVPROF_CMD" ] && [ "$FIRST_T" == "1" ]; then
+                NVPROF=(sudo "$NVPROF_CMD" --unified-memory-profiling off --profile-from-start off)
                 echo "Running nvprof summary, GPU trace, and SM metrics on $DS (TILE_SIZE=$T)..."
-                sudo "$NVPROF_CMD" --unified-memory-profiling off "$EXE" \
+                "${NVPROF[@]}" "$EXE" \
                     > "results/cuda/nvprof/${DS}_summary.txt" 2>&1 || true
 
-                sudo "$NVPROF_CMD" --unified-memory-profiling off --print-gpu-trace "$EXE" \
+                "${NVPROF[@]}" --print-gpu-trace "$EXE" \
                     > "results/cuda/nvprof/${DS}_trace.txt" 2>&1 || true
 
-                sudo "$NVPROF_CMD" --unified-memory-profiling off --print-gpu-trace \
+                "${NVPROF[@]}" --print-gpu-trace \
                     --metrics "eligible_warps_per_cycle,achieved_occupancy,sm_efficiency,ipc" "$EXE" \
                     > "results/cuda/nvprof/${DS}_metrics.txt" 2>&1 || true
+
+                if [[ " ${NVPROF_EXTRA_DATASETS} " == *" ${DS} "* ]]; then
+                    echo "Running nvprof extra metrics on $DS (TILE_SIZE=$T)..."
+                    "${NVPROF[@]}" --metrics "$NVPROF_EXTRA_METRICS" "$EXE" \
+                        > "results/cuda/nvprof/${DS}_metrics_extra.txt" 2>&1 || true
+                fi
             fi
             FIRST_T=0
 

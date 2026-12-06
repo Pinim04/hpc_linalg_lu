@@ -64,10 +64,10 @@ run: $(EXE)
 	./$(EXE)
 
 profile: $(EXE)
-	sudo $(CUDA_HOME)/bin/nvprof --unified-memory-profiling off ./$(EXE)
+	sudo $(CUDA_HOME)/bin/nvprof --unified-memory-profiling off --profile-from-start off ./$(EXE)
 
 metrics: $(EXE)
-	sudo $(CUDA_HOME)/bin/nvprof --unified-memory-profiling off --print-gpu-trace --metrics "eligible_warps_per_cycle,achieved_occupancy,sm_efficiency,ipc" ./$(EXE)
+	sudo $(CUDA_HOME)/bin/nvprof --unified-memory-profiling off --profile-from-start off --print-gpu-trace --metrics "eligible_warps_per_cycle,achieved_occupancy,sm_efficiency,ipc" ./$(EXE)
 
 clean:
 	-rm -fr $(BUILD_DIR) *.exe *.out *~

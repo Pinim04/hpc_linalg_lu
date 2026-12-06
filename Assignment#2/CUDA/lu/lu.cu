@@ -26,6 +26,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <cuda.h>
+#include <cuda_profiler_api.h>
 #include <polybench.h>
 
 /* Custom size for testing: -DLU_N=37 (same option as lu_lib.cu). */
@@ -290,11 +291,18 @@ int main(int argc, char **argv)
     }
 #endif
 
+    /* nvprof --profile-from-start off records only the region between cudaProfilerStart and
+       cudaProfilerStop, i.e. the timed factorization and not the warm-up (NVIDIA Profiler
+       User's Guide, "Focused Profiling"). Both calls are outside the timer. */
+    CUDA_CHECK(cudaProfilerStart());
+
     polybench_start_instruments;
 
     kernel_lu(n, h_A, d_A, nbytes);
 
     polybench_stop_instruments;
+
+    CUDA_CHECK(cudaProfilerStop());
 
     polybench_print_instruments;
 
