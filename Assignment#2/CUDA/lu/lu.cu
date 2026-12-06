@@ -10,11 +10,11 @@
 #endif
 
 #ifndef BX
-#define BX 16
+#define BX TILE_SIZE
 #endif
 
 #ifndef BY
-#define BY 16
+#define BY TILE_SIZE
 #endif
 
 #define CUDA_CHECK(call) \
@@ -55,19 +55,38 @@ static void print_array(int n, DATA_TYPE POLYBENCH_2D(A, N, N, n, n))
 /* Kernel 1: Factorize the diagonal tile */
 __global__ void lu_diagonal_tile(DATA_TYPE *A, int n, int k, int tile_n)
 {
-    for (int p = 0; p < tile_n; ++p) {
-        DATA_TYPE pivot = A[(k + p) * n + (k + p)];
+    __shared__ DATA_TYPE tile[TILE_SIZE][TILE_SIZE]; // Shared memory for the diagonal tile so all threads can access it quickly.
 
-        // Normalize the pivot row.
-        for (int j = p + 1; j < tile_n; ++j)
-            A[(k + p) * n + (k + j)] /= pivot;
+    // Define which element of the tile this thread will work on.
+    int row = threadIdx.y;
+    int col = threadIdx.x;
 
-        // Update the remaining part of the diagonal tile.
-        for (int i = p + 1; i < tile_n; ++i) {
-            DATA_TYPE lik = A[(k + i) * n + (k + p)];
+    // Load the diagonal tile into shared memory.
+    if (row < tile_n && col < tile_n) {
+        tile[row][col] = A[(k + row) * n + (k + col)];
+    }
 
-            for (int j = p + 1; j < tile_n; ++j)
-                A[(k + i) * n + (k + j)] -= lik * A[(k + p) * n + (k + j)];
+    __syncthreads(); // Ensure all threads have loaded their data into shared memory.
+
+    // Perform LU factorization on the diagonal tile in shared memory.
+    for (int i = 0; i < tile_n; i++) {
+        if (row > i && row < tile_n && col == i) {
+            if (row == i && col > i) {
+                tile[row][col] /= tile[i][i];
+            }
+
+            __syncthreads(); // Ensure all threads have updated their data before proceeding.
+
+            if (row > i && col > i) {
+                tile[row][col] -= tile[row][i] * tile[i][col];
+            }
+
+            __syncthreads(); // Ensure all threads have updated their data before proceeding.
+        }
+
+        // Write the updated diagonal tile back to global memory.
+        if (row < tile_n && col < tile_n) {
+            A[(k + row) * n + (k + col)] = tile[row][col];
         }
     }
 }
@@ -75,26 +94,25 @@ __global__ void lu_diagonal_tile(DATA_TYPE *A, int n, int k, int tile_n)
 /* Kernel 2: Calculate tiles to the right of the diagonal tile */
 __global__ void lu_row_panel_tiles(DATA_TYPE *A, int n, int k, int tile_n)
 {
-    int tile_id = blockIdx.x; // Each block processes one tile to the right of the diagonal tile.
+    int tile_id = blockIdx.x; // Identifies which row-panel tile this block is processing.
 
-    int col_start = k + tile_n + tile_id * TILE_SIZE; // Starting column index of the tile
-    int col_end = col_start + TILE_SIZE > n ? n : col_start + TILE_SIZE; // Ending column index of the tile
+    int col = threadIdx.x; // Each thread processes one column of the tile.
 
-    // Process each row of the tile
-    for (int r = 0; r < tile_n; ++r) {
+    int j = k + tile_n + tile_id * TILE_SIZE + col; // Global column index for this thread.
+
+    if (col >= tile_n || j >= n) return; // Ensure we don't go out of bounds.
+
+    // Each thread processes one whole column of the tile
+    for (int r = 0; r < tile_n; r++) {
         DATA_TYPE pivot = A[(k + r) * n + (k + r)];
+        DATA_TYPE sum = 0.0;
 
-        // Process each column of the tile
-        for (int j = col_start; j < col_end; ++j) {
-            DATA_TYPE value = A[(k + r) * n + j];
-
-            // Subtract the contributions from the previous rows in the tile (only for non pivot rows)
-            for (int p = 0; p < r; ++p)
-                value -= A[(k + r) * n + (k + p)] * A[(k + p) * n + j];
-
-            // Divide by the pivot to get the final value for this position in the tile
-            A[(k + r) * n + j] = value / pivot;
-        }
+        // Compute contributions from the previously computed tiles
+        for (int p = 0; p < r; p++)
+            sum += A[(k + r) * n + (k + p)] * A[(k + p) * n + j];
+        
+        // Update the value in the matrix
+        A[(k + r) * n + j] -= sum/pivot;
     }
 }
 
@@ -102,25 +120,24 @@ __global__ void lu_row_panel_tiles(DATA_TYPE *A, int n, int k, int tile_n)
 /* Kernel 3: Calculate tiles below the diagonal tile */
 __global__ void lu_col_panel_tiles(DATA_TYPE *A, int n, int k, int tile_n)
 {
-    int tile_id = blockIdx.x; // Each block processes one tile below the diagonal tile.
+    int tile_id = blockIdx.x; // Identifies which column-panel tile this block is processing.
 
-    int row_start = k + tile_n + tile_id * TILE_SIZE; // Starting row index of the tile
-    int row_end = row_start + TILE_SIZE > n ? n : row_start + TILE_SIZE; // Ending row index of the tile
+    int row = threadIdx.x; // Each thread processes one row of the tile.
 
-    // Process each row of the tile
-    for (int i = row_start; i < row_end; ++i) {
+    int i = k + tile_n + tile_id * TILE_SIZE + row; // Global row index for this thread.
 
-        // Process each column of the tile
-        for (int c = 0; c < tile_n; ++c) {
-            DATA_TYPE value = A[i * n + (k + c)];
+    if (row >= tile_n || i >= n) return; // Ensure we don't go out of bounds.
 
-            // Subtract the contributions from the previous columns in the tile (only for non pivot columns)
-            for (int p = 0; p < c; ++p)
-                value -= A[i * n + (k + p)] * A[(k + p) * n + (k + c)];
+    // Each thread processes one whole row of the tile
+    for (int c = 0; c < tile_n; c++) {
+        DATA_TYPE sum = 0.0;
 
-            // Memorize the final value for this position in the tile
-            A[i * n + (k + c)] = value;
-        }
+        // Compute contributions from the previously computed tiles
+        for (int p = 0; p < c; p++)
+            sum += A[i * n + (k + p)] * A[(k + p) * n + (k + c)];
+
+        // Update the value in the matrix
+        A[i * n + (k + c)] -= sum;
     }
 }
 
@@ -128,24 +145,38 @@ __global__ void lu_col_panel_tiles(DATA_TYPE *A, int n, int k, int tile_n)
 /* Kernel 4: Update the trailing matrix (one cell per thread)*/
 __global__ void lu_trailing_tiles(DATA_TYPE *A, int n, int k, int tile_n, int rem)
 {
+    __shared__ DATA_TYPE sL[TILE_SIZE][TILE_SIZE]; // Shared memory for the L panel
+    __shared__ DATA_TYPE sU[TILE_SIZE][TILE_SIZE]; // Shared memory for the U panel
+
     int local_row = blockIdx.y * blockDim.y + threadIdx.y; // Local row index within the tile
     int local_col = blockIdx.x * blockDim.x + threadIdx.x; // Local column index within the tile
-
-    // Check if the thread is within the bounds of the remaining matrix
-    if (local_row >= rem || local_col >= rem)
-        return;
 
     int i = k + tile_n + local_row;
     int j = k + tile_n + local_col;
 
-    DATA_TYPE sum = (DATA_TYPE)0;
+    // If the thread is within the bounds of the trailing matrix, load the L panel into shared memory.
+    if(local_row < rem && threadIdx.x < tile_n) {
+        sL[threadIdx.y][threadIdx.x] = A[i * n + (k + threadIdx.x)];
+    }
 
-    // Compute contributions from the previously computed tiles
-    for (int p = 0; p < tile_n; ++p)
-        sum += A[i * n + (k + p)] * A[(k + p) * n + j];
+    // If the thread is within the bounds of the trailing matrix, load the U panel into shared memory.
+    if(local_col < rem && threadIdx.y < tile_n) {
+        sU[threadIdx.y][threadIdx.x] = A[(k + threadIdx.y) * n + j];
+    }
 
-    // Memorize the final value for this position in the trailing matrix
-    A[i * n + j] -= sum;
+    __syncthreads(); // Ensure all threads have loaded their data into shared memory.
+
+    // Each thread computes the contribution to its assigned cell in the trailing matrix.
+    if (local_row < rem && local_col < rem) {
+        DATA_TYPE sum = 0.0;
+
+        // Compute contributions from the previously computed tiles
+        for (int p = 0; p < tile_n; p++)
+            sum += sL[threadIdx.y][p] * sU[p][threadIdx.x];
+
+        // Memorize the final value for this position in the trailing matrix
+        A[i * n + j] -= sum;
+    }
 }
 
 /* Host function */
@@ -154,13 +185,10 @@ static void kernel_lu(int n, DATA_TYPE *h_A, DATA_TYPE *d_A, size_t nbytes)
     CUDA_CHECK(cudaMemcpy(d_A, h_A, nbytes, cudaMemcpyHostToDevice));
 
     for (int k = 0; k < n; k += TILE_SIZE) {
-        int tile_n = n - k;
+        int tile_n = n - k > TILE_SIZE ? TILE_SIZE : n - k;
 
-        if (tile_n > TILE_SIZE)
-            tile_n = TILE_SIZE;
-
-        // One block and one thread for the diagonal tile.
-        lu_diagonal_tile<<<1, 1>>>(d_A, n, k, tile_n);
+        dim3 blockDiagonal(BX, BY); // Launch TILE_SIZE threads in one block for the diagonal tile.
+        lu_diagonal_tile<<<1, blockDiagonal>>>(d_A, n, k, tile_n);
         CUDA_CHECK(cudaGetLastError());
 
         // Calculate the number of remaining rows and columns after processing the diagonal tile.
@@ -174,17 +202,17 @@ static void kernel_lu(int n, DATA_TYPE *h_A, DATA_TYPE *d_A, size_t nbytes)
         int num_tiles = (rem + TILE_SIZE - 1) / TILE_SIZE;
 
         // Calculate the row-panel tiles.
-        lu_row_panel_tiles<<<num_tiles, 1>>>(d_A, n, k, tile_n);
+        lu_row_panel_tiles<<<num_tiles, TILE_SIZE>>>(d_A, n, k, tile_n);
         CUDA_CHECK(cudaGetLastError());
 
         // Calculate the column-panel tiles.
-        lu_col_panel_tiles<<<num_tiles, 1>>>(d_A, n, k, tile_n);
+        lu_col_panel_tiles<<<num_tiles, TILE_SIZE>>>(d_A, n, k, tile_n);
         CUDA_CHECK(cudaGetLastError());
 
         // Update the trailing matrix.
-        dim3 block(BX, BY); // Launch BX x BY threads per block.
+        dim3 blockTrailing(BX, BY); // Launch BX x BY threads per block.
         dim3 grid((rem + BX - 1) / BX, (rem + BY - 1) / BY); // Launch enough blocks to cover the remaining matrix.
-        lu_trailing_tiles<<<grid, block>>>(d_A, n, k, tile_n, rem);
+        lu_trailing_tiles<<<grid, blockTrailing>>>(d_A, n, k, tile_n, rem);
         
         CUDA_CHECK(cudaGetLastError());
     }
