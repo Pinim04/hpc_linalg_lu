@@ -69,8 +69,14 @@ get_gpu_freq() {
 }
 
 # Rebuild one implementation: build EXERCISE "EXT_CXXFLAGS" [logfile]
+# On failure, print the end of the build log and stop (instead of a silent exit 2 from make).
 build() {
-    make -B EXERCISE="$1" EXT_CXXFLAGS="$2" > "${3:-/dev/null}" 2>&1
+    local log="${3:-results/cuda/build_last.txt}"
+    if ! make -B EXERCISE="$1" EXT_CXXFLAGS="$2" > "$log" 2>&1; then
+        echo "[ERROR] build failed: EXERCISE=$1 EXT_CXXFLAGS=\"$2\" ARCH=$ARCH (full log: $log)" >&2
+        tail -n 30 "$log" >&2
+        exit 1
+    fi
 }
 
 # Run "$@" once untimed (separate process), then REPS times; writes run,seconds to $CSV.
