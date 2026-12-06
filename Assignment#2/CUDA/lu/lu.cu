@@ -6,12 +6,18 @@
  *   U = strictly upper triangle, unit diagonal implied (row k is divided by the pivot)
  *
  * Per tile step k (tile width TILE_SIZE, default 16):
- *   1. lu_diagonal_tile    <<<1, 1>>>        serial factorization of the diagonal tile
- *   2. lu_row_panel_tiles  <<<tiles, 1>>>    tiles to the right (one thread per tile)
- *   3. lu_col_panel_tiles  <<<tiles, 1>>>    tiles below (one thread per tile)
- *   4. lu_trailing_tiles   <<<grid, BXxBY>>> trailing update, one element per thread
+ *   1. lu_diagonal_tile    <<<1, TxT>>>            diagonal tile factorized in shared memory,
+ *                                                  one thread per element, __syncthreads per pivot
+ *   2. lu_row_panel_tiles  <<<tiles, TILE_SIZE>>>  tiles to the right, one thread per column
+ *   3. lu_col_panel_tiles  <<<tiles, TILE_SIZE>>>  tiles below, one thread per row
+ *   4. lu_trailing_tiles   <<<grid, TxT>>>         trailing update, one element per thread; the
+ *                                                  L and U panel pieces of the block are staged
+ *                                                  in shared memory (sL, sU)
  *
- * Build options (EXT_CXXFLAGS): -DTILE_SIZE=t, -DBX=x -DBY=y (trailing kernel block),
+ * T = TILE_SIZE. The 2D blocks are always T x T: the shared arrays are T x T and
+ * kernels 1 and 4 need one thread per tile element.
+ *
+ * Build options (EXT_CXXFLAGS): -DTILE_SIZE=t (1..32: the blocks have t*t threads),
  * -DLU_N=n (custom size), -DLU_VERIFY (correctness check with lu_verify.h),
  * -DLU_NO_WARMUP (time the first run, including one-time start-up costs).
  */
@@ -37,12 +43,9 @@
 #define TILE_SIZE 16
 #endif
 
-#ifndef BX
-#define BX TILE_SIZE
-#endif
-
-#ifndef BY
-#define BY TILE_SIZE
+/* Build-time guard: a block has TILE_SIZE*TILE_SIZE threads. */
+#if TILE_SIZE < 1 || TILE_SIZE > 32
+#error "lu.cu: TILE_SIZE must be between 1 and 32 (TILE_SIZE*TILE_SIZE threads per block, max 1024)"
 #endif
 
 #define CUDA_CHECK(call) \
@@ -220,7 +223,7 @@ static void kernel_lu(int n, DATA_TYPE *h_A, DATA_TYPE *d_A, size_t nbytes)
     for (int k = 0; k < n; k += TILE_SIZE) {
         int tile_n = n - k > TILE_SIZE ? TILE_SIZE : n - k; // Determine the size of the current tile (it may be smaller than TILE_SIZE at the edges).
 
-        dim3 blockDiagonal(BX, BY); // Launch TILE_SIZE threads in one block for the diagonal tile.
+        dim3 blockDiagonal(TILE_SIZE, TILE_SIZE); // Launch TILE_SIZE x TILE_SIZE threads in one block for the diagonal tile.
         lu_diagonal_tile<<<1, blockDiagonal>>>(d_A, n, k, tile_n);
         CUDA_CHECK(cudaGetLastError());
 
@@ -243,8 +246,8 @@ static void kernel_lu(int n, DATA_TYPE *h_A, DATA_TYPE *d_A, size_t nbytes)
         CUDA_CHECK(cudaGetLastError());
 
         // Update the trailing matrix.
-        dim3 blockTrailing(BX, BY); // Launch BX x BY threads per block.
-        dim3 grid((rem + BX - 1) / BX, (rem + BY - 1) / BY); // Launch enough blocks to cover the remaining matrix.
+        dim3 blockTrailing(TILE_SIZE, TILE_SIZE); // Launch TILE_SIZE x TILE_SIZE threads per block.
+        dim3 grid(num_tiles, num_tiles); // One block per tile of the remaining matrix.
         lu_trailing_tiles<<<grid, blockTrailing>>>(d_A, n, k, tile_n, rem);
         
         CUDA_CHECK(cudaGetLastError());

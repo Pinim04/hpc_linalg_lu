@@ -153,10 +153,12 @@ Optimizations:
 
 Per tile step `k` (tile width `TILE_SIZE`, default 16):
 
-1. **`lu_diagonal_tile`** (`<<<1, 1>>>`) factorizes the diagonal tile.
-2. **`lu_row_panel_tiles`** (one thread per tile) computes the tiles to the right of the diagonal tile.
-3. **`lu_col_panel_tiles`** (one thread per tile) computes the tiles below it.
-4. **`lu_trailing_tiles`** (`BX × BY` threads per block, default 16 × 16) updates the trailing matrix, one element per thread, with `TILE_SIZE` terms per element instead of one.
+1. **`lu_diagonal_tile`** (one block of `TILE_SIZE × TILE_SIZE` threads) loads the diagonal tile into shared memory and factorizes it there, one thread per element, with a `__syncthreads()` after the row division and after the update of each pivot step.
+2. **`lu_row_panel_tiles`** (one block of `TILE_SIZE` threads per tile) computes the tiles to the right of the diagonal tile, one thread per column.
+3. **`lu_col_panel_tiles`** (one block of `TILE_SIZE` threads per tile) computes the tiles below it, one thread per row.
+4. **`lu_trailing_tiles`** (`TILE_SIZE × TILE_SIZE` threads per block) updates the trailing matrix, one element per thread, with `TILE_SIZE` terms per element instead of one. Each block first copies the pieces of the L and U panels it needs into shared memory (`sL`, `sU`).
+
+The 2D blocks are always `TILE_SIZE × TILE_SIZE`, because the shared-memory arrays have that size and kernels 1 and 4 need one thread per tile element. `TILE_SIZE` must therefore be between 1 and 32 (at most 1024 threads per block); the build stops with an `#error` otherwise.
 
 #### `lu_lib.cu`: blocked LU over cuSOLVER and cuBLAS
 
@@ -235,9 +237,9 @@ Useful flags (pass them via `EXT_CXXFLAGS`):
 
 - `-DLU_NO_WARMUP` disables the untimed warm-up run
 
-- `-DTILE_SIZE=<t>` sets the tile width of `lu.cu`
+- `-DTILE_SIZE=<t>` sets the tile width of `lu.cu` (1 to 32)
 
-- `-DBX=<x> -DBY=<y>` sets the block shape of the trailing-update kernel (`lu_unblocked.cu`, `lu.cu`)
+- `-DBX=<x> -DBY=<y>` sets the block shape of the trailing-update kernel of `lu_unblocked.cu` (`lu.cu` always uses `TILE_SIZE × TILE_SIZE` blocks)
 
 - `-DPOLYBENCH_DUMP_ARRAYS` dumps the result matrix to stderr
 
