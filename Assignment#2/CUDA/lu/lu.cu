@@ -101,7 +101,7 @@ __global__ void lu_row_panel_tiles(DATA_TYPE *A, int n, int k, int tile_n)
 
     int j = k + tile_n + tile_id * TILE_SIZE + col; // Global column index for this thread.
 
-    if (col >= tile_n || j >= n) return; // Ensure we don't go out of bounds.
+    if (j >= n) return; // Ensure we don't go out of bounds.
 
     // Each thread processes one whole column of the tile
     for (int r = 0; r < tile_n; r++) {
@@ -127,7 +127,7 @@ __global__ void lu_col_panel_tiles(DATA_TYPE *A, int n, int k, int tile_n)
 
     int i = k + tile_n + tile_id * TILE_SIZE + row; // Global row index for this thread.
 
-    if (row >= tile_n || i >= n) return; // Ensure we don't go out of bounds.
+    if (i >= n) return; // Ensure we don't go out of bounds.
 
     // Each thread processes one whole row of the tile
     for (int c = 0; c < tile_n; c++) {
