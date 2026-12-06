@@ -70,24 +70,25 @@ __global__ void lu_diagonal_tile(DATA_TYPE *A, int n, int k, int tile_n)
 
     // Perform LU factorization on the diagonal tile in shared memory.
     for (int i = 0; i < tile_n; i++) {
-        if (row > i && row < tile_n && col == i) {
-            if (row == i && col > i) {
-                tile[row][col] /= tile[i][i];
-            }
 
-            __syncthreads(); // Ensure all threads have updated their data before proceeding.
-
-            if (row > i && col > i) {
-                tile[row][col] -= tile[row][i] * tile[i][col];
-            }
-
-            __syncthreads(); // Ensure all threads have updated their data before proceeding.
+        // If element is on the right of the pivot, normalize it.
+        if (row == i && col > i) {
+            tile[row][col] /= tile[i][i];
         }
 
-        // Write the updated diagonal tile back to global memory.
-        if (row < tile_n && col < tile_n) {
-            A[(k + row) * n + (k + col)] = tile[row][col];
+        __syncthreads(); // Ensure all threads have updated their data before proceeding.
+
+        // If element is in the trailing matrix, update it.
+        if (row > i && col > i) {
+            tile[row][col] -= tile[row][i] * tile[i][col];
         }
+
+        __syncthreads(); // Ensure all threads have updated their data before proceeding to the next iteration.
+    }
+
+    // Write the updated diagonal tile back to global memory.
+    if (row < tile_n && col < tile_n) {
+        A[(k + row) * n + (k + col)] = tile[row][col];
     }
 }
 
@@ -112,7 +113,7 @@ __global__ void lu_row_panel_tiles(DATA_TYPE *A, int n, int k, int tile_n)
             sum += A[(k + r) * n + (k + p)] * A[(k + p) * n + j];
         
         // Update the value in the matrix
-        A[(k + r) * n + j] -= sum/pivot;
+        A[(k + r) * n + j] = (A[(k + r) * n + j] - sum) / pivot;
     }
 }
 
