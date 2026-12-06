@@ -149,18 +149,18 @@ __global__ void lu_trailing_tiles(DATA_TYPE *A, int n, int k, int tile_n, int re
     __shared__ DATA_TYPE sL[TILE_SIZE][TILE_SIZE]; // Shared memory for the L panel
     __shared__ DATA_TYPE sU[TILE_SIZE][TILE_SIZE]; // Shared memory for the U panel
 
-    int local_row = blockIdx.y * blockDim.y + threadIdx.y; // Local row index within the tile
-    int local_col = blockIdx.x * blockDim.x + threadIdx.x; // Local column index within the tile
+    int local_row = blockIdx.y * blockDim.y + threadIdx.y; // Local row index within the trailing matrix
+    int local_col = blockIdx.x * blockDim.x + threadIdx.x; // Local column index within the trailing matrix
 
-    int i = k + tile_n + local_row;
-    int j = k + tile_n + local_col;
+    int i = k + tile_n + local_row; // Global row index in the trailing matrix
+    int j = k + tile_n + local_col; // Global column index in the trailing matrix
 
-    // If the thread is within the bounds of the trailing matrix, load the L panel into shared memory.
+    // If the thread is within the bounds of L-panel, if yes load L-cell into shared memory.
     if(local_row < rem && threadIdx.x < tile_n) {
         sL[threadIdx.y][threadIdx.x] = A[i * n + (k + threadIdx.x)];
     }
 
-    // If the thread is within the bounds of the trailing matrix, load the U panel into shared memory.
+    // If the thread is within the bounds of the U-panel, if yes load U-cell into shared memory.
     if(local_col < rem && threadIdx.y < tile_n) {
         sU[threadIdx.y][threadIdx.x] = A[(k + threadIdx.y) * n + j];
     }
@@ -186,7 +186,7 @@ static void kernel_lu(int n, DATA_TYPE *h_A, DATA_TYPE *d_A, size_t nbytes)
     CUDA_CHECK(cudaMemcpy(d_A, h_A, nbytes, cudaMemcpyHostToDevice));
 
     for (int k = 0; k < n; k += TILE_SIZE) {
-        int tile_n = n - k > TILE_SIZE ? TILE_SIZE : n - k;
+        int tile_n = n - k > TILE_SIZE ? TILE_SIZE : n - k; // Determine the size of the current tile (it may be smaller than TILE_SIZE at the edges).
 
         dim3 blockDiagonal(BX, BY); // Launch TILE_SIZE threads in one block for the diagonal tile.
         lu_diagonal_tile<<<1, blockDiagonal>>>(d_A, n, k, tile_n);
