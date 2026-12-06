@@ -155,12 +155,12 @@ __global__ void lu_trailing_tiles(DATA_TYPE *A, int n, int k, int tile_n, int re
     int i = k + tile_n + local_row; // Global row index in the trailing matrix
     int j = k + tile_n + local_col; // Global column index in the trailing matrix
 
-    // If the thread is within the bounds of L-panel, if yes load L-cell into shared memory.
+    // If the thread coordinates are within the bounds of L-panel, load corresponding L-cell into shared memory.
     if(local_row < rem && threadIdx.x < tile_n) {
         sL[threadIdx.y][threadIdx.x] = A[i * n + (k + threadIdx.x)];
     }
 
-    // If the thread is within the bounds of the U-panel, if yes load U-cell into shared memory.
+    // If the thread coordinates are within the bounds of the U-panel, load corresponding U-cell into shared memory.
     if(local_col < rem && threadIdx.y < tile_n) {
         sU[threadIdx.y][threadIdx.x] = A[(k + threadIdx.y) * n + j];
     }
