@@ -14,7 +14,7 @@ CXX  := g++
 
 OPT   := -O2 -g
 # GPU architecture: sm_89 = RTX 4070 (laptop, CUDA 13), sm_53 = Jetson Nano (CUDA 10.2).
-# Override with `make ARCH=sm_53`, or export ARCH=sm_53 before ./cuda_benchmark.sh.
+# Override with `make ARCH=sm_53`. cuda_benchmark.sh exports ARCH=sm_53 unless ARCH is already set.
 ARCH  ?= sm_89
 NVOPT := -arch=$(ARCH) -Xcompiler -fopenmp -lineinfo --ptxas-options=-v
 

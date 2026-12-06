@@ -223,7 +223,7 @@ make ARCH=sm_53 EXERCISE=lu_lib.cu EXT_CXXFLAGS="-DLARGE_DATASET -DPOLYBENCH_TIM
 ./lu_lib.exe 128            # block size B (0 = single cusolverDnSgetrf call)
 ```
 
-`ARCH` selects the GPU architecture: `sm_53` for the Jetson Nano (CUDA 10.2), `sm_89` (default) for an RTX 40-series laptop. CUDA 12 and later cannot target `sm_53`. The Makefile expects CUDA in `/usr/local/cuda` (override with `CUDA_HOME=...`) and links cuBLAS and cuSOLVER only for `EXERCISE=lu_lib.cu`. Add `-B` (or `make clean`) when you change the flags: objects are not rebuilt when only the flags change.
+`ARCH` selects the GPU architecture: `sm_53` for the Jetson Nano (CUDA 10.2), `sm_89` (Makefile default) for an RTX 40-series laptop. The benchmark script defaults to `sm_53` instead. CUDA 12 and later cannot target `sm_53`. The Makefile expects CUDA in `/usr/local/cuda` (override with `CUDA_HOME=...`) and links cuBLAS and cuSOLVER only for `EXERCISE=lu_lib.cu`. Add `-B` (or `make clean`) when you change the flags: objects are not rebuilt when only the flags change.
 
 Useful flags (pass them via `EXT_CXXFLAGS`):
 
@@ -253,27 +253,57 @@ make clean
 
 ### Benchmark pipeline
 
-```sh
-cd "Assignment#2/CUDA/lu"
+#### Usage
 
-ARCH=sm_53 bash ./cuda_benchmark.sh                   # 10 timed runs, all datasets (Jetson Nano)
-bash ./cuda_benchmark.sh 20                           # 20 timed runs, all datasets
-bash ./cuda_benchmark.sh 10 SMALL LARGE               # 10 timed runs, only SMALL and LARGE
-bash ./cuda_benchmark.sh LARGE                        # default 10 runs, only LARGE
-TILE_SIZES="16 32" LIB_BS="0 128" bash ./cuda_benchmark.sh 10 EXTRALARGE
+```sh
+[VAR=value ...] bash ./cuda_benchmark.sh [REPS] [DATASET ...]
 ```
 
-The first argument is the number of timed runs if it is a number (default: 10). The other arguments select the datasets; without any, the script runs `MINI`, `SMALL`, `STANDARD`, `LARGE` and `EXTRALARGE`.
+- `REPS`: number of timed runs per configuration, if the first argument is a number (default: 10).
+- `DATASET`: one or more of `MINI`, `SMALL`, `STANDARD`, `LARGE`, `EXTRALARGE`. With none given, the script runs all five.
+- The script moves to its own folder first, so it can be launched from anywhere (for example `bash "Assignment#2/CUDA/lu/cuda_benchmark.sh"` from the repository root). The executables, `results/` and `env/` are always created in `Assignment#2/CUDA/lu/`.
 
-Environment variables:
+Options are environment variables, set in front of the command:
 
 | Variable | Default | Meaning |
 | :--- | :--- | :--- |
-| `ARCH` | `sm_89` | GPU architecture passed to the Makefile |
+| `ARCH` | `sm_53` | GPU architecture passed to the Makefile (`sm_53` = Jetson Nano, `sm_89` = RTX 4070 laptop) |
+| `CUDA_HOME` | `/usr/local/cuda` | CUDA installation (`nvcc`, `nvprof`, `deviceQuery`) |
 | `TILE_SIZES` | `8 16 32` | tile widths for `lu.cu` (one build each) |
-| `LIB_BS` | `0 32 64 128 256 512` | block sizes for `lu_lib.cu` |
-| `RUN_UNBLOCKED`, `RUN_TILED`, `RUN_LIB` | `1` | set to `0` to skip an implementation |
+| `LIB_BS` | `0 32 64 128 256 512` | block sizes for `lu_lib.cu` (`0` = one `cusolverDnSgetrf` call) |
+| `RUN_UNBLOCKED`, `RUN_TILED`, `RUN_LIB` | `1` | set to `0` to skip `lu_unblocked.cu`, `lu.cu` or `lu_lib.cu` |
 | `VERIFY_SMALL` | `0` | `1` adds `LU_VERIFY` checks for `n = 1, 2, 3, 5, 10, 37, 50` |
+
+#### Running on the Jetson Nano
+
+`sm_53` is the default, so no `ARCH` is needed:
+
+```sh
+cd "Assignment#2/CUDA/lu"
+
+# 1. Quick check: correctness on small sizes and STANDARD, 2 timed runs
+VERIFY_SMALL=1 bash ./cuda_benchmark.sh 2 MINI STANDARD
+
+# 2. Full benchmark: 10 timed runs, all datasets, all three implementations
+bash ./cuda_benchmark.sh
+
+# Over ssh, keep it running after logout and keep the console output
+nohup bash ./cuda_benchmark.sh > benchmark.log 2>&1 &
+tail -f benchmark.log
+```
+
+Step 1 should end with `LU_VERIFY: N PASS, 0 FAIL`. Copy `results/` and `env/` off the board after step 2, because the next run overwrites them (see below).
+
+#### More examples
+
+```sh
+bash ./cuda_benchmark.sh 20                                 # 20 timed runs, all datasets
+bash ./cuda_benchmark.sh 10 SMALL LARGE                     # 10 timed runs, only SMALL and LARGE
+bash ./cuda_benchmark.sh LARGE                              # default 10 runs, only LARGE
+TILE_SIZES="16 32" LIB_BS="0 128" bash ./cuda_benchmark.sh 10 EXTRALARGE
+RUN_UNBLOCKED=0 RUN_TILED=0 bash ./cuda_benchmark.sh 5      # only lu_lib.cu, B sweep
+ARCH=sm_89 bash ./cuda_benchmark.sh 3 STANDARD              # on the RTX 4070 laptop
+```
 
 The script:
 

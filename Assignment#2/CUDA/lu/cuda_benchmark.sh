@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+cd "$(dirname "$0")"   # all paths below (Makefile, ../utilities, results/, env/) are relative to this folder
 
 # Three implementations (all use lu_verify.h for -DLU_VERIFY):
 #   lu_unblocked.cu  original unblocked kernel (div_row + rank-1 update per pivot)
@@ -16,10 +17,7 @@ RUN_LIB="${RUN_LIB:-1}"                        # 0 skips lu_lib.cu
 VERIFY_SMALL="${VERIFY_SMALL:-0}"              # 1 adds LU_VERIFY checks on n = 1 2 3 5 10 37 50
 SMALL_NS="1 2 3 5 10 37 50"
 CUDA_BIN_DIR="${CUDA_HOME:-/usr/local/cuda}/bin"
-if [ -z "${UTIL_DIR:-}" ]; then
-    if [ -d ../utilities ]; then UTIL_DIR="../utilities"; else UTIL_DIR="../../../utilities"; fi
-fi
-export UTIL_DIR   # the Makefile reads it too
+export ARCH="${ARCH:-sm_53}"                    # GPU architecture for the Makefile: sm_53 = Jetson Nano, sm_89 = RTX 4070 laptop
 
 # First argument is the number of repetitions if it is a number (default 10).
 REPS=10
