@@ -18,7 +18,7 @@ VERIFY_SMALL="${VERIFY_SMALL:-0}"              # 1 adds LU_VERIFY checks on n = 
 # Extra nvprof metrics (one line per kernel), only on these datasets: every metric pass replays each
 # kernel, so EXTRALARGE would take very long. Empty = none.
 NVPROF_EXTRA_DATASETS="${NVPROF_EXTRA_DATASETS-STANDARD LARGE}"
-NVPROF_EXTRA_METRICS="${NVPROF_EXTRA_METRICS:-flop_count_sp,dram_utilization,l2_read_throughput,l2_write_throughput,sysmem_read_bytes,sysmem_write_bytes,gld_efficiency,gst_efficiency,gld_transactions_per_request,shared_efficiency,shared_load_transactions_per_request,global_hit_rate,stall_memory_dependency,stall_exec_dependency,stall_sync,stall_pipe_busy,stall_memory_throttle,stall_not_selected,single_precision_fu_utilization,ldst_fu_utilization,shared_utilization,issue_slot_utilization,warp_execution_efficiency,inst_executed,gld_transactions}"
+NVPROF_EXTRA_METRICS="${NVPROF_EXTRA_METRICS:-flop_count_sp,l2_read_throughput,l2_write_throughput,gld_efficiency,gst_efficiency,shared_efficiency,shared_load_transactions_per_request,stall_memory_dependency,stall_exec_dependency,stall_sync,stall_pipe_busy,stall_memory_throttle,stall_not_selected,single_precision_fu_utilization,ldst_fu_utilization,shared_utilization,issue_slot_utilization,warp_execution_efficiency,inst_executed,gld_transactions}"
 SMALL_NS="1 2 3 5 10 37 50"
 CUDA_BIN_DIR="${CUDA_HOME:-/usr/local/cuda}/bin"
 export ARCH="${ARCH:-sm_53}"                    # GPU architecture for the Makefile: sm_53 = Jetson Nano, sm_89 = RTX 4070 laptop
