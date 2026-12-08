@@ -1,6 +1,4 @@
 /*
- * Tiled LU (teammate's implementation, branch Assignment#2-Start).
- *
  * Same factorization as the PolyBench kernel, stored in place, no pivoting:
  *   L = lower triangle INCLUDING the diagonal
  *   U = strictly upper triangle, unit diagonal implied (row k is divided by the pivot)
