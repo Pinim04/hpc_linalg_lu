@@ -324,13 +324,13 @@ The script:
 4. If `nvprof` is available, profiles `lu.cu` (first tile size of `TILE_SIZES`, T = 32 by default) on every dataset: profiling summary, GPU execution trace, and SM metrics (eligible warps per cycle, achieved occupancy, SM efficiency, IPC), saved in `results/cuda/nvprof/<DATASET>_{summary,trace,metrics}.txt`. All nvprof runs use `--profile-from-start off`, so they cover only the timed factorization (see "What is timed"). These runs are separate from the timed runs and should not be used as timing results.
 
 5. On the datasets in `NVPROF_EXTRA_DATASETS` (STANDARD and LARGE by default), runs nvprof once more with the extra metrics, one line per kernel (min / max / avg), saved in `results/cuda/nvprof/<DATASET>_metrics_extra.txt`. Every metric pass replays each kernel, so this is limited to the datasets where it stays fast. The default list covers:
-   - floating-point work and memory traffic: `flop_count_sp`, `dram_utilization`, `l2_read_throughput`, `l2_write_throughput`, `sysmem_read_bytes`, `sysmem_write_bytes`;
-   - memory access efficiency: `gld_efficiency`, `gst_efficiency`, `gld_transactions_per_request`, `shared_efficiency`, `shared_load_transactions_per_request` (above 1 = shared-memory bank conflicts), `global_hit_rate`;
+   - floating-point work and memory traffic: `flop_count_sp`, `l2_read_throughput`, `l2_write_throughput`;
+   - memory access efficiency: `gld_efficiency`, `gst_efficiency`, `shared_efficiency`, `shared_load_transactions_per_request` (above 1 = shared-memory bank conflicts);
    - why warps wait: `stall_memory_dependency`, `stall_exec_dependency`, `stall_sync` (`__syncthreads()`), `stall_pipe_busy`, `stall_memory_throttle`, `stall_not_selected`;
    - unit usage: `single_precision_fu_utilization`, `ldst_fu_utilization`, `shared_utilization`, `issue_slot_utilization`, `warp_execution_efficiency`.
    - totals per kernel: `inst_executed` (instructions) and `gld_transactions` (global load transactions), to compare the tile sizes.
 
-   All of them are in the metric list of the Jetson Nano (`nvprof --query-metrics`); it has no direct DRAM throughput metric, only `dram_utilization` (0 to 10).
+   All of them are in the metric list of the Jetson Nano (`nvprof --query-metrics`). `dram_utilization`, `sysmem_read_bytes`/`sysmem_write_bytes`, `gld_transactions_per_request` and `global_hit_rate` are on that list too, but gave no usable values on the Nano (the same or zero for every kernel), so they are left out. There is no direct DRAM throughput metric.
 
 A run overwrites the summary CSVs, `verify.txt` and `env/environment_conditions_cuda.txt`, also when it covers only some datasets.
 
